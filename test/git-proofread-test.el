@@ -533,10 +533,9 @@ the comparison started."
     (should-not (git-proofread-test--base-buffers)))
   (git-proofread-test--with-session "1\n" "2\n"
     (kill-buffer (car (git-proofread-test--base-buffers)))
-    (should-not git-proofread--session)
     (should-not git-proofread-mode)
     (should-not (git-proofread-test--highlighted))
-    (should-not (memq #'git-proofread--abandon kill-buffer-hook))))
+    (should-error (git-proofread-refresh) :type 'user-error)))
 
 (ert-deftest git-proofread-test-session-ended-by-mode ()
   (git-proofread-test--with-session "1\n" "2\n"
