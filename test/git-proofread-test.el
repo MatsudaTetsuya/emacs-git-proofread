@@ -406,6 +406,12 @@ diff --git a/base b/work
 
 ;;;; Sessions
 
+(defun git-proofread-test--base-buffers ()
+  "Return the live base buffers."
+  (cl-remove-if-not (lambda (buffer)
+                      (string-prefix-p "*git-proofread " (buffer-name buffer)))
+                    (buffer-list)))
+
 (defmacro git-proofread-test--with-session (base work &rest body)
   "Commit BASE as a.el, change it to WORK and compare them in BODY.
 BODY runs in the work buffer, shown alone in the selected window when
@@ -420,15 +426,7 @@ the comparison started."
        (switch-to-buffer (find-file-noselect "a.el"))
        (unwind-protect
            (progn (git-proofread) ,@body)
-         (dolist (buffer (buffer-list))
-           (when (string-prefix-p "*git-proofread " (buffer-name buffer))
-             (kill-buffer buffer)))))))
-
-(defun git-proofread-test--base-buffers ()
-  "Return the live base buffers."
-  (cl-remove-if-not (lambda (buffer)
-                      (string-prefix-p "*git-proofread " (buffer-name buffer)))
-                    (buffer-list)))
+         (mapc #'kill-buffer (git-proofread-test--base-buffers))))))
 
 (defun git-proofread-test--highlighted ()
   "Return the text and face of each hunk overlay in the current buffer."
