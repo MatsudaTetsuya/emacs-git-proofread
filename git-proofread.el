@@ -155,7 +155,8 @@ If the file does not exist in REV, the buffer is empty."
          (exists (progn (git-proofread--verify-revision rev)
                         (git-proofread--file-in-revision-p rev path)))
          (coding (coding-system-base
-                  (buffer-local-value 'buffer-file-coding-system work-buffer)))
+                  (or (buffer-local-value 'buffer-file-coding-system work-buffer)
+                      'undecided)))
          (mode (buffer-local-value 'major-mode work-buffer))
          (buffer (generate-new-buffer (format "*git-proofread %s:%s*" rev path)))
          (done nil))
