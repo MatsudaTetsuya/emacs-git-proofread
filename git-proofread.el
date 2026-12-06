@@ -96,7 +96,9 @@ a symbolic link is tracked by git as a file of its own."
                (expand-file-name (file-name-nondirectory file)
                                  (file-truename (file-name-directory file)))
                (file-truename root))))
-    (when (string-prefix-p "../" path)
+    (when (or (string-prefix-p "../" path)
+              ;; Returned for a file on another drive on MS-Windows.
+              (file-name-absolute-p path))
       (user-error "%s is outside the repository %s" file root))
     path))
 
