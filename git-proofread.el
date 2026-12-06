@@ -408,10 +408,10 @@ Turning it off in either buffer ends the comparison."
       (unless done
         (kill-buffer base-buffer)))))
 
-(defun git-proofread--teardown (session &optional keep)
+(defun git-proofread--teardown (session &optional busy)
   "End SESSION, removing its overlays and killing its base buffer.
-KEEP is a buffer of SESSION that is already being killed or reset, so
-it is not killed here."
+BUSY is a buffer of SESSION that is being killed or is changing its
+major mode."
   (let ((base-buffer (git-proofread-session-base-buffer session)))
     (dolist (buffer (list base-buffer (git-proofread-session-work-buffer session)))
       (when (buffer-live-p buffer)
@@ -424,8 +424,12 @@ it is not killed here."
             (remove-hook 'change-major-mode-hook #'git-proofread--abandon t)
             (git-proofread--delete-overlays)
             (git-proofread-mode -1)))))
-    (when (and (buffer-live-p base-buffer) (not (eq base-buffer keep)))
-      (kill-buffer base-buffer))))
+    (when (buffer-live-p base-buffer)
+      (if (eq base-buffer busy)
+          ;; Killing it from `change-major-mode-hook' would make the
+          ;; new major mode run in whatever buffer becomes current.
+          (run-at-time 0 nil #'kill-buffer base-buffer)
+        (kill-buffer base-buffer)))))
 
 (defun git-proofread--windows-unchanged-p (session)
   "Return non-nil if SESSION's frame still has only the windows it made."

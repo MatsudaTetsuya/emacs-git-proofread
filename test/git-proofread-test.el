@@ -549,6 +549,12 @@ the comparison started."
   (git-proofread-test--with-session "1\n" "2\n"
     (fundamental-mode)
     (should-not (git-proofread-test--base-buffers)))
+  (git-proofread-test--with-session "1\n" "2\n"
+    (with-current-buffer (car (git-proofread-test--base-buffers))
+      (fundamental-mode))
+    (should-not git-proofread-mode)
+    (accept-process-output nil 0)
+    (should-not (git-proofread-test--base-buffers)))
   (with-temp-buffer
     (should-error (git-proofread-mode 1) :type 'user-error)
     (should-not git-proofread-mode)))
