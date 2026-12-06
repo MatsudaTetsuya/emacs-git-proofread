@@ -52,19 +52,20 @@ Return a cons (STATUS . STDERR) of git's exit status and error output."
         ;; Paths should be encoded like file names; on MS-Windows that is
         ;; the ANSI code page, so characters outside it cannot be passed.
         (coding-system-for-write (or file-name-coding-system
-                                     default-file-name-coding-system))
-        (coding-system-for-read 'binary))
+                                     default-file-name-coding-system)))
     (unwind-protect
         (let ((status
                (condition-case nil
-                   (apply #'call-process git-proofread-git-executable nil
-                          (list t stderr-file) nil args)
+                   (let ((coding-system-for-read 'binary))
+                     (apply #'call-process git-proofread-git-executable nil
+                            (list t stderr-file) nil args))
                  (file-missing
                   (user-error
                    "Cannot run git; check `git-proofread-git-executable'")))))
           (cons status
                 (with-temp-buffer
-                  (insert-file-contents stderr-file)
+                  (let ((coding-system-for-read 'utf-8))
+                    (insert-file-contents stderr-file))
                   (string-trim (buffer-string)))))
       (delete-file stderr-file))))
 

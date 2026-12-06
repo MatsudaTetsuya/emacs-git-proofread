@@ -127,6 +127,15 @@
                      (find-file-noselect "a.el") "HEAD")
                     :type 'user-error))))
 
+(ert-deftest git-proofread-test-git-error-message-decoded ()
+  (skip-unless (git-proofread-test--encodable-file-name-p "日本語"))
+  (git-proofread-test--with-repo
+    (git-proofread-test--write "a.el" "old\n")
+    (git-proofread-test--commit "a.el")
+    (let ((err (should-error (git-proofread--git "cat-file" "-p" "HEAD:日本語.el")
+                             :type 'user-error)))
+      (should (string-search "日本語.el" (cadr err))))))
+
 (ert-deftest git-proofread-test-relative-path-through-symlink ()
   (skip-unless (not (memq system-type '(windows-nt ms-dos))))
   (git-proofread-test--with-repo
