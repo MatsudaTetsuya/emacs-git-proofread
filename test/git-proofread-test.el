@@ -341,25 +341,18 @@ diff --git a/base b/work
 
 (ert-deftest git-proofread-test-diff-buffers ()
   (should (equal (git-proofread-test--diff "a\nb\nc\n" "a\nb\nc\n") nil))
-  (should (equal (git-proofread-test--diff "a\nb\nc\n" "a\nB\nc\n") '((2 1 2 1))))
+  (should (equal (git-proofread-test--diff "a\n値を返す\nc\n" "a\n値を返却する\nc\n")
+                 '((2 1 2 1))))
   (should (equal (git-proofread-test--diff "a\nc\n" "a\nb1\nb2\nc\n") '((2 0 2 2))))
   (should (equal (git-proofread-test--diff "a\nb\nc\n" "a\nc\n") '((2 1 2 0))))
   (should (equal (git-proofread-test--diff "b\n" "a\nb\n") '((1 0 1 1))))
   (should (equal (git-proofread-test--diff "a\n" "a\nb\n") '((2 0 2 1))))
   (should (equal (git-proofread-test--diff "a\nb\nc\nd\n" "A\nb\nc\nD\n")
-                 '((1 1 1 1) (4 1 4 1)))))
-
-(ert-deftest git-proofread-test-diff-buffers-empty ()
+                 '((1 1 1 1) (4 1 4 1))))
   (should (equal (git-proofread-test--diff "" "") nil))
   (should (equal (git-proofread-test--diff "" "a\nb\n") '((1 0 1 2))))
-  (should (equal (git-proofread-test--diff "a\nb\n" "") '((1 2 1 0)))))
-
-(ert-deftest git-proofread-test-diff-buffers-no-final-newline ()
+  (should (equal (git-proofread-test--diff "a\nb\n" "") '((1 2 1 0))))
   (should (equal (git-proofread-test--diff "a\nb\n" "a\nb") '((2 1 2 1)))))
-
-(ert-deftest git-proofread-test-diff-buffers-japanese ()
-  (should (equal (git-proofread-test--diff ";; 値を返す\n" ";; 値を返却する\n")
-                 '((1 1 1 1)))))
 
 (ert-deftest git-proofread-test-diff-buffers-ignores-coding-system ()
   (git-proofread-test--with-git-config nil
