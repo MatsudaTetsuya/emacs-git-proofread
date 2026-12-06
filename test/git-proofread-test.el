@@ -520,9 +520,7 @@ the comparison started."
   (git-proofread-test--with-session "1\n2\n3\n" "1\nX\n3\n"
     (forward-line 2)
     (git-proofread-quit)
-    (should (= (line-number-at-pos (window-point (selected-window))) 3))))
-
-(ert-deftest git-proofread-test-session-quit-keeps-changed-windows ()
+    (should (= (line-number-at-pos (window-point (selected-window))) 3)))
   (git-proofread-test--with-session "1\n" "2\n"
     (split-window)
     (git-proofread-quit)
