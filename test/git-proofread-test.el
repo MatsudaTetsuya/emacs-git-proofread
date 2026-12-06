@@ -319,14 +319,12 @@ CONFIG is the text of a gitconfig file, or nil for an empty one."
           (mapcar #'git-proofread-test--hunk-list
                   (git-proofread--diff-buffers base-buffer (current-buffer))))))))
 
-(ert-deftest git-proofread-test-parse-hunk-headers ()
+(ert-deftest git-proofread-test-parse-hunks ()
   (should (equal (git-proofread-test--parse "@@ -3,2 +3,4 @@\n") '((3 2 3 4))))
   (should (equal (git-proofread-test--parse "@@ -3,0 +4,2 @@\n") '((4 0 4 2))))
   (should (equal (git-proofread-test--parse "@@ -0,0 +1,2 @@\n") '((1 0 1 2))))
   (should (equal (git-proofread-test--parse "@@ -5,2 +4,0 @@\n") '((5 2 5 0))))
-  (should (equal (git-proofread-test--parse "@@ -3 +3 @@\n") '((3 1 3 1)))))
-
-(ert-deftest git-proofread-test-parse-hunks-in-diff ()
+  (should (equal (git-proofread-test--parse "@@ -3 +3 @@\n") '((3 1 3 1))))
   (should (equal (git-proofread-test--parse "\
 diff --git a/base b/work
 --- a/base
