@@ -101,8 +101,7 @@ of its target, so the target is what has to be compared."
 ;;;; Reading the base version
 
 (defun git-proofread--verify-revision (rev)
-  "Signal `user-error' unless REV names a commit.
-Run git in `default-directory'."
+  "Signal `user-error' unless REV names a commit."
   (when (or (string-empty-p rev) (string-prefix-p "-" rev))
     (user-error "Invalid revision: %S" rev))
   (unless (eql 0 (car (with-temp-buffer
