@@ -89,13 +89,9 @@ DIRECTORY need not exist yet, as for a new file in a new directory."
 
 (defun git-proofread--relative-path (file root)
   "Return the path of FILE relative to the repository ROOT.
-The directory part is resolved with `file-truename' because git reports
-ROOT with symbolic links resolved.  FILE itself is not resolved, since
-a symbolic link is tracked by git as a file of its own."
-  (let ((path (file-relative-name
-               (expand-file-name (file-name-nondirectory file)
-                                 (file-truename (file-name-directory file)))
-               (file-truename root))))
+Symbolic links are resolved: a buffer visiting a link shows the content
+of its target, so the target is what has to be compared."
+  (let ((path (file-relative-name (file-truename file) (file-truename root))))
     (when (or (string-prefix-p "../" path)
               ;; Returned for a file on another drive on MS-Windows.
               (file-name-absolute-p path))
@@ -116,13 +112,14 @@ Run git in `default-directory'."
     (user-error "Unknown revision: %s" rev)))
 
 (defun git-proofread--file-in-revision-p (rev path)
-  "Return non-nil if PATH is a file in REV.
-Signal `user-error' if PATH is something other than a file there, such
-as a directory or a submodule.  Run git in the repository root."
+  "Return non-nil if PATH is a regular file in REV.
+Signal `user-error' if PATH is something else there, such as a
+directory, a symbolic link or a submodule.  Run git in the repository
+root."
   (let ((entry (git-proofread--git "ls-tree" "-z" rev "--" path)))
     (cond
      ((string-empty-p entry) nil)
-     ((string-match-p "\\`[0-9]+ blob " entry) t)
+     ((string-match-p "\\`100[0-7]\\{3\\} blob " entry) t)
      (t (user-error "%s is not a regular file in %s" path rev)))))
 
 (defun git-proofread--insert-revision-file (rev path coding)
@@ -151,7 +148,8 @@ end-of-line conversion.  Run git in the repository root."
   "Return a new read-only buffer holding WORK-BUFFER's file at REV.
 If the file does not exist in REV, the buffer is empty."
   (let* ((file (git-proofread--local-file work-buffer))
-         (root (git-proofread--repository-root (file-name-directory file)))
+         (root (git-proofread--repository-root
+                (file-name-directory (file-truename file))))
          (path (git-proofread--relative-path file root))
          (default-directory root)
          (exists (progn (git-proofread--verify-revision rev)

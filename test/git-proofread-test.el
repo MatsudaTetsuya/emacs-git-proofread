@@ -223,6 +223,29 @@
                    (find-file-noselect "d") "HEAD")
                   :type 'user-error)))
 
+(ert-deftest git-proofread-test-base-through-symlink ()
+  (skip-unless (not (memq system-type '(windows-nt ms-dos))))
+  (git-proofread-test--with-repo
+    (git-proofread-test--write "real.el" "old\n")
+    (make-symbolic-link "real.el" "link.el")
+    (git-proofread-test--commit "real.el" "link.el")
+    (git-proofread-test--write "real.el" "new\n")
+    (let ((vc-follow-symlinks nil))
+      (git-proofread-test--with-base "link.el" "HEAD"
+        (should (equal (buffer-string) "old\n"))))))
+
+(ert-deftest git-proofread-test-base-symlink-in-revision ()
+  (skip-unless (not (memq system-type '(windows-nt ms-dos))))
+  (git-proofread-test--with-repo
+    (git-proofread-test--write "real.el" "old\n")
+    (make-symbolic-link "real.el" "link.el")
+    (git-proofread-test--commit "real.el" "link.el")
+    (delete-file "link.el")
+    (git-proofread-test--write "link.el" "now a file\n")
+    (should-error (git-proofread--make-base-buffer
+                   (find-file-noselect "link.el") "HEAD")
+                  :type 'user-error)))
+
 (ert-deftest git-proofread-test-base-crlf ()
   (git-proofread-test--with-repo
     (git-proofread-test--git "config" "core.autocrlf" "true")
