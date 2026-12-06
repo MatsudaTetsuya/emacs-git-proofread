@@ -278,6 +278,7 @@
           (git-proofread-test--with-base "a.el" "HEAD"
             (should (eq major-mode 'emacs-lisp-mode))
             (should-not hook-ran)
+            (should-not delayed-mode-hooks)
             (font-lock-ensure)
             (should (eq (get-text-property 2 'face) 'font-lock-keyword-face)))
         (remove-hook 'emacs-lisp-mode-hook hook)))))

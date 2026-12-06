@@ -168,8 +168,10 @@ If the file does not exist in REV, the buffer is empty."
           (goto-char (point-min))
           ;; Mode hooks would start eglot, flymake and the like in a
           ;; buffer that has no file, so only the major mode's own setup
-          ;; is run.
+          ;; is run.  The hooks recorded for later are dropped so that
+          ;; no later `run-mode-hooks' runs them.
           (delay-mode-hooks (funcall mode))
+          (setq delayed-mode-hooks nil)
           (font-lock-mode 1)
           (set-buffer-modified-p nil)
           (setq buffer-read-only t)
