@@ -490,7 +490,13 @@ the comparison started."
           (git-proofread-previous-hunk)
           (git-proofread-previous-hunk)
           (should (equal (lines) '(2 2)))
-          (should-error (git-proofread-previous-hunk) :type 'user-error))))))
+          (should-error (git-proofread-previous-hunk) :type 'user-error))
+        (goto-char (point-min))
+        (narrow-to-region (point-min) (line-end-position))
+        (git-proofread-next-hunk)
+        (git-proofread-next-hunk)
+        (should (equal (lines) '(5 5)))
+        (should-not (buffer-narrowed-p))))))
 
 (ert-deftest git-proofread-test-session-refresh ()
   (git-proofread-test--with-session "1\n2\n3\n" "1\nX\n3\n"

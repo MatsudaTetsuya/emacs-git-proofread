@@ -480,14 +480,18 @@ changed since."
     (git-proofread--highlight session)))
 
 (defun git-proofread--goto-hunk (session hunk)
-  "Move point to the start of HUNK in both buffers of SESSION."
+  "Move point to the start of HUNK in both buffers of SESSION.
+A buffer narrowed to exclude the hunk is widened."
   (dolist (side '(base work))
     (let ((buffer (if (eq side 'base)
                       (git-proofread-session-base-buffer session)
                     (git-proofread-session-work-buffer session))))
       (with-current-buffer buffer
-        (goto-char (git-proofread--line-position
-                    (git-proofread--hunk-start hunk side)))
+        (let ((position (git-proofread--line-position
+                         (git-proofread--hunk-start hunk side))))
+          (unless (<= (point-min) position (point-max))
+            (widen))
+          (goto-char position))
         (dolist (window (get-buffer-window-list buffer nil t))
           (set-window-point window (point)))))))
 
