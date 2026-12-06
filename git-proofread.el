@@ -31,10 +31,154 @@
 
 ;;; Code:
 
+(require 'subr-x)
+
 (defgroup git-proofread nil
   "Proofread git changes in a side-by-side diff."
   :group 'vc
   :prefix "git-proofread-")
+
+(defcustom git-proofread-git-executable "git"
+  "The git program used by git-proofread."
+  :type 'string)
+
+;;;; Running git
+
+(defun git-proofread--call-git (args)
+  "Run git with ARGS, inserting its standard output undecoded at point.
+Return a cons (STATUS . STDERR) of git's exit status and error output."
+  (let ((stderr-file (make-temp-file "git-proofread-stderr"))
+        ;; call-process encodes the arguments with this coding system.
+        ;; Paths should be encoded like file names; on MS-Windows that is
+        ;; the ANSI code page, so characters outside it cannot be passed.
+        (coding-system-for-write (or file-name-coding-system
+                                     default-file-name-coding-system))
+        (coding-system-for-read 'binary))
+    (unwind-protect
+        (let ((status
+               (condition-case nil
+                   (apply #'call-process git-proofread-git-executable nil
+                          (list t stderr-file) nil args)
+                 (file-missing
+                  (user-error
+                   "Cannot run git; check `git-proofread-git-executable'")))))
+          (cons status
+                (with-temp-buffer
+                  (insert-file-contents stderr-file)
+                  (string-trim (buffer-string)))))
+      (delete-file stderr-file))))
+
+(defun git-proofread--git (&rest args)
+  "Run git with ARGS and return its output without the final newline.
+Signal `user-error' with git's error output if git fails."
+  (with-temp-buffer
+    (pcase-let ((`(,status . ,stderr) (git-proofread--call-git args)))
+      (unless (eql status 0)
+        (user-error "Git %s failed: %s" (car args) stderr))
+      (string-remove-suffix
+       "\n" (decode-coding-string (buffer-string) 'utf-8)))))
+
+;;;; Locating the file in the repository
+
+(defun git-proofread--repository-root (directory)
+  "Return the root of the git working tree containing DIRECTORY."
+  (let ((default-directory directory))
+    (file-name-as-directory (git-proofread--git "rev-parse" "--show-toplevel"))))
+
+(defun git-proofread--relative-path (file root)
+  "Return the path of FILE relative to the repository ROOT.
+The directory part is resolved with `file-truename' because git reports
+ROOT with symbolic links resolved.  FILE itself is not resolved, since
+a symbolic link is tracked by git as a file of its own."
+  (let ((path (file-relative-name
+               (expand-file-name (file-name-nondirectory file)
+                                 (file-truename (file-name-directory file)))
+               (file-truename root))))
+    (when (string-prefix-p "../" path)
+      (user-error "%s is outside the repository %s" file root))
+    path))
+
+;;;; Reading the base version
+
+(defun git-proofread--verify-revision (rev)
+  "Signal `user-error' unless REV names a commit.
+Run git in `default-directory'."
+  (when (or (string-empty-p rev) (string-prefix-p "-" rev))
+    (user-error "Invalid revision: %S" rev))
+  (unless (eql 0 (car (with-temp-buffer
+                        (git-proofread--call-git
+                         (list "rev-parse" "--verify" "--quiet"
+                               (concat rev "^{commit}"))))))
+    (user-error "Unknown revision: %s" rev)))
+
+(defun git-proofread--file-in-revision-p (rev path)
+  "Return non-nil if PATH is a file in REV.
+Signal `user-error' if PATH is something other than a file there, such
+as a directory or a submodule.  Run git in the repository root."
+  (let ((entry (git-proofread--git "ls-tree" "-z" rev "--" path)))
+    (cond
+     ((string-empty-p entry) nil)
+     ((string-match-p "\\`[0-9]+ blob " entry) t)
+     (t (user-error "%s is not a regular file in %s" path rev)))))
+
+(defun git-proofread--insert-revision-file (rev path coding)
+  "Insert the content of PATH in REV at point, decoded with CODING.
+The content goes through the same filters as a checkout, such as
+end-of-line conversion.  Run git in the repository root."
+  (let ((start (point)))
+    (pcase-let ((`(,status . ,stderr)
+                 (git-proofread--call-git
+                  (list "cat-file" "--filters" (concat rev ":" path)))))
+      (unless (eql status 0)
+        (user-error "Git cat-file failed: %s" stderr)))
+    (decode-coding-region start (point) coding)))
+
+(defun git-proofread--local-file (buffer)
+  "Return the local file BUFFER visits, or signal `user-error'."
+  (let ((file (buffer-file-name buffer)))
+    (cond
+     ((null file)
+      (user-error "Buffer %s is not visiting a file" (buffer-name buffer)))
+     ((file-remote-p file)
+      (user-error "Remote files are not supported: %s" file))
+     (t file))))
+
+(defun git-proofread--make-base-buffer (work-buffer rev)
+  "Return a new read-only buffer holding WORK-BUFFER's file at REV.
+If the file does not exist in REV, the buffer is empty."
+  (let* ((file (git-proofread--local-file work-buffer))
+         (root (git-proofread--repository-root (file-name-directory file)))
+         (path (git-proofread--relative-path file root))
+         (default-directory root)
+         (exists (progn (git-proofread--verify-revision rev)
+                        (git-proofread--file-in-revision-p rev path)))
+         (coding (coding-system-base
+                  (buffer-local-value 'buffer-file-coding-system work-buffer)))
+         (mode (buffer-local-value 'major-mode work-buffer))
+         (buffer (generate-new-buffer (format "*git-proofread %s:%s*" rev path)))
+         (done nil))
+    (unwind-protect
+        (with-current-buffer buffer
+          (when exists
+            (git-proofread--insert-revision-file rev path coding)
+            (setq buffer-file-coding-system last-coding-system-used))
+          (goto-char (point-min))
+          ;; Mode hooks would start eglot, flymake and the like in a
+          ;; buffer that has no file, so only the major mode's own setup
+          ;; is run.
+          (delay-mode-hooks (funcall mode))
+          (font-lock-mode 1)
+          (set-buffer-modified-p nil)
+          (setq buffer-read-only t)
+          (setq done t))
+      (unless done
+        (kill-buffer buffer)))
+    buffer))
+
+(defun git-proofread--show-base ()
+  "Show the HEAD version of the current file in another window."
+  (interactive)
+  (pop-to-buffer (git-proofread--make-base-buffer (current-buffer) "HEAD")))
 
 (provide 'git-proofread)
 ;;; git-proofread.el ends here
