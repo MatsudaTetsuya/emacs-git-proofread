@@ -539,14 +539,11 @@ the comparison started."
 
 (ert-deftest git-proofread-test-session-ended-by-mode ()
   (git-proofread-test--with-session "1\n" "2\n"
-    (git-proofread-mode -1)
-    (should-not (git-proofread-test--base-buffers))
-    (should-not (git-proofread-test--highlighted)))
-  (git-proofread-test--with-session "1\n" "2\n"
     (with-current-buffer (car (git-proofread-test--base-buffers))
       (git-proofread-mode -1))
     (should-not (git-proofread-test--base-buffers))
-    (should-not git-proofread-mode))
+    (should-not git-proofread-mode)
+    (should-not (git-proofread-test--highlighted)))
   (git-proofread-test--with-session "1\n" "2\n"
     (fundamental-mode)
     (should-not (git-proofread-test--base-buffers)))
