@@ -195,6 +195,13 @@
     (git-proofread-test--with-base "new.el" "HEAD"
       (should (equal (buffer-string) "")))))
 
+(ert-deftest git-proofread-test-base-file-in-new-directory ()
+  (git-proofread-test--with-repo
+    (git-proofread-test--write "a.el" "old\n")
+    (git-proofread-test--commit "a.el")
+    (git-proofread-test--with-base "new-dir/a.el" "HEAD"
+      (should (equal (buffer-string) "")))))
+
 (ert-deftest git-proofread-test-base-unknown-revision ()
   (git-proofread-test--with-repo
     (git-proofread-test--write "a.el" "old\n")

@@ -82,8 +82,9 @@ Signal `user-error' with git's error output if git fails."
 ;;;; Locating the file in the repository
 
 (defun git-proofread--repository-root (directory)
-  "Return the root of the git working tree containing DIRECTORY."
-  (let ((default-directory directory))
+  "Return the root of the git working tree containing DIRECTORY.
+DIRECTORY need not exist yet, as for a new file in a new directory."
+  (let ((default-directory (locate-dominating-file directory #'file-directory-p)))
     (file-name-as-directory (git-proofread--git "rev-parse" "--show-toplevel"))))
 
 (defun git-proofread--relative-path (file root)
