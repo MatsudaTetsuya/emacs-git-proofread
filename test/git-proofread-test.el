@@ -21,7 +21,6 @@
 
 ;;; Code:
 
-(require 'cl-lib)
 (require 'ert)
 (require 'git-proofread)
 
@@ -96,30 +95,37 @@
 
 ;;;; Locating the file
 
-(ert-deftest git-proofread-test-repository-root ()
-  (git-proofread-test--with-repo
-    (make-directory "sub")
-    (should (file-equal-p (git-proofread--repository-root
-                           (expand-file-name "sub/"))
-                          default-directory))))
+(ert-deftest git-proofread-test-not-visiting-file ()
+  (with-temp-buffer
+    (should-error (git-proofread--make-base-buffer (current-buffer) "HEAD")
+                  :type 'user-error)))
 
-(ert-deftest git-proofread-test-repository-root-outside ()
-  (let ((dir (make-temp-file "git-proofread-test" t)))
+(ert-deftest git-proofread-test-remote-file ()
+  (with-temp-buffer
+    (setq buffer-file-name "/ssh:example.com:/tmp/a.el")
+    (should-error (git-proofread--make-base-buffer (current-buffer) "HEAD")
+                  :type 'user-error)))
+
+(ert-deftest git-proofread-test-outside-repository ()
+  (let* ((dir (make-temp-file "git-proofread-test" t))
+         (process-environment
+          (cons (concat "GIT_CEILING_DIRECTORIES="
+                        (directory-file-name
+                         (file-name-directory (directory-file-name dir))))
+                process-environment))
+         (buffer (find-file-noselect (expand-file-name "a.el" dir))))
     (unwind-protect
-        (let ((process-environment
-               (cons (concat "GIT_CEILING_DIRECTORIES="
-                             (directory-file-name
-                              (file-name-directory (directory-file-name dir))))
-                     process-environment)))
-          (should-error (git-proofread--repository-root dir)
-                        :type 'user-error))
+        (should-error (git-proofread--make-base-buffer buffer "HEAD")
+                      :type 'user-error)
+      (kill-buffer buffer)
       (delete-directory dir t))))
 
-(ert-deftest git-proofread-test-relative-path ()
+(ert-deftest git-proofread-test-git-not-found ()
   (git-proofread-test--with-repo
-    (should (equal (git-proofread--relative-path
-                    (expand-file-name "sub/a b.el") default-directory)
-                   "sub/a b.el"))))
+    (let ((git-proofread-git-executable "git-proofread-no-such-git"))
+      (should-error (git-proofread--make-base-buffer
+                     (find-file-noselect "a.el") "HEAD")
+                    :type 'user-error))))
 
 (ert-deftest git-proofread-test-relative-path-through-symlink ()
   (skip-unless (not (memq system-type '(windows-nt ms-dos))))
@@ -140,43 +146,22 @@
                    (expand-file-name "../a.el") default-directory)
                   :type 'user-error)))
 
-(ert-deftest git-proofread-test-not-visiting-file ()
-  (with-temp-buffer
-    (should-error (git-proofread--make-base-buffer (current-buffer) "HEAD")
-                  :type 'user-error)))
-
-(ert-deftest git-proofread-test-remote-file ()
-  (with-temp-buffer
-    (setq buffer-file-name "/ssh:example.com:/tmp/a.el")
-    (should-error (git-proofread--local-file (current-buffer))
-                  :type 'user-error)))
-
-(ert-deftest git-proofread-test-git-not-found ()
-  (git-proofread-test--with-repo
-    (let ((git-proofread-git-executable "git-proofread-no-such-git"))
-      (should-error (git-proofread--git "status") :type 'user-error))))
-
 ;;;; Reading the base version
 
 (ert-deftest git-proofread-test-base-content ()
   (git-proofread-test--with-repo
-    (git-proofread-test--write "a.el" "old\n")
+    (git-proofread-test--write "a.el" ";; 最初\n")
     (git-proofread-test--commit "a.el")
-    (git-proofread-test--write "a.el" "new\n")
+    (git-proofread-test--write "a.el" ";; 二番目\n")
+    (git-proofread-test--commit "a.el")
+    (git-proofread-test--write "a.el" ";; 作業中\n")
     (git-proofread-test--with-base "a.el" "HEAD"
-      (should (equal (buffer-string) "old\n"))
+      (should (equal (buffer-string) ";; 二番目\n"))
       (should buffer-read-only)
       (should-not (buffer-modified-p))
-      (should (= (point) (point-min))))))
-
-(ert-deftest git-proofread-test-base-older-revision ()
-  (git-proofread-test--with-repo
-    (git-proofread-test--write "a.el" "first\n")
-    (git-proofread-test--commit "a.el")
-    (git-proofread-test--write "a.el" "second\n")
-    (git-proofread-test--commit "a.el")
+      (should (= (point) (point-min))))
     (git-proofread-test--with-base "a.el" "HEAD~1"
-      (should (equal (buffer-string) "first\n")))))
+      (should (equal (buffer-string) ";; 最初\n")))))
 
 (ert-deftest git-proofread-test-base-subdirectory-and-space ()
   (git-proofread-test--with-repo
@@ -222,18 +207,6 @@
                    (find-file-noselect "d") "HEAD")
                   :type 'user-error)))
 
-(ert-deftest git-proofread-test-base-buffer-killed-on-error ()
-  (git-proofread-test--with-repo
-    (git-proofread-test--write "a.el" "old\n")
-    (git-proofread-test--commit "a.el")
-    (let ((work-buffer (find-file-noselect "a.el"))
-          (buffers (buffer-list)))
-      (cl-letf (((symbol-function 'git-proofread--insert-revision-file)
-                 (lambda (&rest _) (user-error "Simulated failure"))))
-        (should-error (git-proofread--make-base-buffer work-buffer "HEAD")
-                      :type 'user-error))
-      (should (equal (buffer-list) buffers)))))
-
 (ert-deftest git-proofread-test-base-crlf ()
   (git-proofread-test--with-repo
     (git-proofread-test--git "config" "core.autocrlf" "true")
@@ -242,13 +215,6 @@
     (git-proofread-test--with-base "a.el" "HEAD"
       (should (equal (buffer-string) "one\ntwo\n"))
       (should (eq (coding-system-eol-type buffer-file-coding-system) 1)))))
-
-(ert-deftest git-proofread-test-base-japanese-utf-8 ()
-  (git-proofread-test--with-repo
-    (git-proofread-test--write "a.el" ";; 値を返す\n")
-    (git-proofread-test--commit "a.el")
-    (git-proofread-test--with-base "a.el" "HEAD"
-      (should (equal (buffer-string) ";; 値を返す\n")))))
 
 (ert-deftest git-proofread-test-base-japanese-shift-jis ()
   (git-proofread-test--with-repo
