@@ -387,11 +387,12 @@ Turning it off in either buffer ends the comparison."
 (defun git-proofread--start (work-buffer rev)
   "Compare WORK-BUFFER with its file at REV side by side."
   (let ((base-buffer (git-proofread--make-base-buffer work-buffer rev))
+        (window-config (current-window-configuration))
         (done nil))
     (unwind-protect
         (let ((session (make-git-proofread-session
                         :base-buffer base-buffer :work-buffer work-buffer
-                        :window-config (current-window-configuration))))
+                        :window-config window-config)))
           (git-proofread--compute session)
           (git-proofread--show session)
           (dolist (buffer (list base-buffer work-buffer))
@@ -406,6 +407,7 @@ Turning it off in either buffer ends the comparison."
           (git-proofread--highlight session)
           (setq done t))
       (unless done
+        (set-window-configuration window-config)
         (kill-buffer base-buffer)))))
 
 (defun git-proofread--teardown (session &optional busy)

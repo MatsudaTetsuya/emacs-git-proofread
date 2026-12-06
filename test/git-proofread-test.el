@@ -583,7 +583,16 @@ the comparison started."
       (should-error (git-proofread) :type 'user-error)
       (should-not (git-proofread-test--base-buffers))
       (should-not git-proofread-mode)
-      (should (= (length (window-list nil 'nomini)) 1)))))
+      (should (= (length (window-list nil 'nomini)) 1))
+      (git-proofread-test--write "a.txt" "a\n")
+      (git-proofread-test--commit "a.txt")
+      (git-proofread-test--write "a.txt" "b\n")
+      (switch-to-buffer (find-file-noselect "a.txt"))
+      (split-window)
+      (let ((window-min-width 1000))
+        (should-error (git-proofread)))
+      (should-not (git-proofread-test--base-buffers))
+      (should (= (length (window-list nil 'nomini)) 2)))))
 
 (provide 'git-proofread-test)
 ;;; git-proofread-test.el ends here
