@@ -404,5 +404,180 @@ diff --git a/base b/work
 (ert-deftest git-proofread-test-diff-buffers-binary ()
   (should-error (git-proofread-test--diff "" "a\0b\n") :type 'user-error))
 
+;;;; Sessions
+
+(defmacro git-proofread-test--with-session (base work &rest body)
+  "Commit BASE as a.el, change it to WORK and compare them in BODY.
+BODY runs in the work buffer, shown alone in the selected window when
+the comparison started."
+  (declare (indent 2) (debug t))
+  `(git-proofread-test--with-repo
+     (git-proofread-test--write "a.el" ,base)
+     (git-proofread-test--commit "a.el")
+     (git-proofread-test--write "a.el" ,work)
+     (save-window-excursion
+       (delete-other-windows)
+       (switch-to-buffer (find-file-noselect "a.el"))
+       (unwind-protect
+           (progn (git-proofread) ,@body)
+         (dolist (buffer (buffer-list))
+           (when (string-prefix-p "*git-proofread " (buffer-name buffer))
+             (kill-buffer buffer)))))))
+
+(defun git-proofread-test--base-buffers ()
+  "Return the live base buffers."
+  (cl-remove-if-not (lambda (buffer)
+                      (string-prefix-p "*git-proofread " (buffer-name buffer)))
+                    (buffer-list)))
+
+(defun git-proofread-test--highlighted ()
+  "Return the text and face of each hunk overlay in the current buffer."
+  (mapcar (lambda (overlay)
+            (list (buffer-substring (overlay-start overlay) (overlay-end overlay))
+                  (overlay-get overlay 'face)))
+          (sort (cl-remove-if-not (lambda (overlay) (overlay-get overlay 'git-proofread))
+                                  (overlays-in (point-min) (point-max)))
+                (lambda (a b) (< (overlay-start a) (overlay-start b))))))
+
+(defun git-proofread-test--line (buffer)
+  "Return the line of the point of BUFFER's window."
+  (with-current-buffer buffer
+    (line-number-at-pos (window-point (get-buffer-window buffer)) t)))
+
+(ert-deftest git-proofread-test-session-layout ()
+  (git-proofread-test--with-session "a\n" "b\n"
+    (let ((work (current-buffer))
+          (base (car (git-proofread-test--base-buffers))))
+      (should (equal (mapcar #'window-buffer (window-list nil 'nomini (frame-first-window)))
+                     (list base work)))
+      (should (eq (window-buffer (selected-window)) work))
+      (should (with-current-buffer base buffer-read-only))
+      (should (with-current-buffer base git-proofread-mode))
+      (should git-proofread-mode)
+      (should (eq (with-current-buffer base (key-binding "n"))
+                  #'git-proofread-next-hunk))
+      (should (eq (key-binding "n") #'self-insert-command)))))
+
+(ert-deftest git-proofread-test-session-highlight ()
+  (git-proofread-test--with-session "1\n2\n3\n4\n5\n6\n" "1\nX\n3\n4\nY\n5\n"
+    (should (equal (git-proofread-test--highlighted)
+                   '(("X\n" git-proofread-added) ("Y\n" git-proofread-added))))
+    (with-current-buffer (car (git-proofread-test--base-buffers))
+      (should (equal (git-proofread-test--highlighted)
+                     '(("2\n" git-proofread-removed) ("6\n" git-proofread-removed)))))))
+
+(ert-deftest git-proofread-test-session-navigation ()
+  (git-proofread-test--with-session "1\n2\n3\n4\n5\n6\n" "1\nX\n3\n4\nY\n5\n"
+    (let ((work (current-buffer))
+          (base (car (git-proofread-test--base-buffers))))
+      (cl-flet ((lines () (list (git-proofread-test--line base)
+                                (git-proofread-test--line work))))
+        (goto-char (point-min))
+        (git-proofread-next-hunk)
+        (should (equal (lines) '(2 2)))
+        (git-proofread-next-hunk)
+        (should (equal (lines) '(5 5)))
+        (git-proofread-next-hunk)
+        (should (equal (lines) '(6 7)))
+        (should-error (git-proofread-next-hunk) :type 'user-error)
+        (forward-line -1)
+        (git-proofread-previous-hunk)
+        (should (equal (lines) '(5 5)))
+        (with-current-buffer base
+          (goto-char (point-max))
+          (git-proofread-previous-hunk)
+          (should (equal (lines) '(6 7)))
+          (git-proofread-previous-hunk)
+          (git-proofread-previous-hunk)
+          (should (equal (lines) '(2 2)))
+          (should-error (git-proofread-previous-hunk) :type 'user-error))))))
+
+(ert-deftest git-proofread-test-session-refresh ()
+  (git-proofread-test--with-session "1\n2\n3\n" "1\nX\n3\n"
+    (goto-char (point-min))
+    (insert "0\n")
+    (git-proofread-refresh)
+    (should (equal (git-proofread-test--highlighted)
+                   '(("0\n" git-proofread-added) ("X\n" git-proofread-added))))
+    (with-current-buffer (car (git-proofread-test--base-buffers))
+      (should (equal (git-proofread-test--highlighted)
+                     '(("2\n" git-proofread-removed)))))))
+
+(ert-deftest git-proofread-test-session-quit ()
+  (git-proofread-test--with-session "1\n2\n3\n" "1\nX\n3\n"
+    (let ((work (current-buffer)))
+      (with-current-buffer (car (git-proofread-test--base-buffers))
+        (git-proofread-quit))
+      (should-not (git-proofread-test--base-buffers))
+      (should (equal (window-list nil 'nomini) (list (selected-window))))
+      (should (eq (window-buffer (selected-window)) work))
+      (should-not git-proofread-mode)
+      (should-not (git-proofread-test--highlighted))))
+  (git-proofread-test--with-session "1\n2\n3\n" "1\nX\n3\n"
+    (forward-line 2)
+    (git-proofread-quit)
+    (should (= (line-number-at-pos (window-point (selected-window))) 3))))
+
+(ert-deftest git-proofread-test-session-quit-keeps-changed-windows ()
+  (git-proofread-test--with-session "1\n" "2\n"
+    (split-window)
+    (git-proofread-quit)
+    (should-not (git-proofread-test--base-buffers))
+    (should (= (length (window-list nil 'nomini)) 3))))
+
+(ert-deftest git-proofread-test-session-killed ()
+  (git-proofread-test--with-session "1\n" "2\n"
+    (kill-buffer (current-buffer))
+    (should-not (git-proofread-test--base-buffers)))
+  (git-proofread-test--with-session "1\n" "2\n"
+    (kill-buffer (car (git-proofread-test--base-buffers)))
+    (should-not git-proofread--session)
+    (should-not git-proofread-mode)
+    (should-not (git-proofread-test--highlighted))
+    (should-not (memq #'git-proofread--abandon kill-buffer-hook))))
+
+(ert-deftest git-proofread-test-session-ended-by-mode ()
+  (git-proofread-test--with-session "1\n" "2\n"
+    (git-proofread-mode -1)
+    (should-not (git-proofread-test--base-buffers))
+    (should-not (git-proofread-test--highlighted)))
+  (git-proofread-test--with-session "1\n" "2\n"
+    (with-current-buffer (car (git-proofread-test--base-buffers))
+      (git-proofread-mode -1))
+    (should-not (git-proofread-test--base-buffers))
+    (should-not git-proofread-mode))
+  (git-proofread-test--with-session "1\n" "2\n"
+    (fundamental-mode)
+    (should-not (git-proofread-test--base-buffers)))
+  (with-temp-buffer
+    (should-error (git-proofread-mode 1) :type 'user-error)
+    (should-not git-proofread-mode)))
+
+(ert-deftest git-proofread-test-session-restart ()
+  (git-proofread-test--with-session "1\n" "2\n"
+    (let ((work (current-buffer))
+          (old-base (car (git-proofread-test--base-buffers))))
+      (with-current-buffer old-base
+        (git-proofread))
+      (should-not (buffer-live-p old-base))
+      (should (= (length (git-proofread-test--base-buffers)) 1))
+      (should (eq (window-buffer (selected-window)) work))
+      (should (= (length (window-list nil 'nomini)) 2))
+      (git-proofread-quit)
+      (should (equal (window-list nil 'nomini) (list (selected-window)))))))
+
+(ert-deftest git-proofread-test-session-failure ()
+  (git-proofread-test--with-repo
+    (git-proofread-test--write "a.bin" "a\0b\n")
+    (git-proofread-test--commit "a.bin")
+    (git-proofread-test--write "a.bin" "a\0c\n")
+    (save-window-excursion
+      (delete-other-windows)
+      (switch-to-buffer (find-file-noselect "a.bin"))
+      (should-error (git-proofread) :type 'user-error)
+      (should-not (git-proofread-test--base-buffers))
+      (should-not git-proofread-mode)
+      (should (= (length (window-list nil 'nomini)) 1)))))
+
 (provide 'git-proofread-test)
 ;;; git-proofread-test.el ends here

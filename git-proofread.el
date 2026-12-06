@@ -32,6 +32,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'diff-mode)
 (require 'subr-x)
 
 (defgroup git-proofread nil
@@ -258,10 +259,258 @@ such as CRLF line ends, do not show up as changes."
       (delete-file base-file)
       (delete-file work-file))))
 
-(defun git-proofread--show-base ()
-  "Show the HEAD version of the current file in another window."
+;;;; Highlighting the hunks
+
+(defface git-proofread-removed '((t :inherit diff-removed))
+  "Face for the lines of a hunk in the base version.")
+
+(defface git-proofread-added '((t :inherit diff-added))
+  "Face for the lines of a hunk in the working file.")
+
+(defconst git-proofread--hunk-priority -60
+  "Overlay priority of hunks.
+It is below `hl-line-overlay-priority' so that the current line stays
+visible inside a hunk.")
+
+(defun git-proofread--hunk-start (hunk side)
+  "Return the start line of HUNK on SIDE, which is `base' or `work'."
+  (if (eq side 'base)
+      (git-proofread-hunk-base-start hunk)
+    (git-proofread-hunk-work-start hunk)))
+
+(defun git-proofread--hunk-count (hunk side)
+  "Return the number of lines of HUNK on SIDE, which is `base' or `work'."
+  (if (eq side 'base)
+      (git-proofread-hunk-base-count hunk)
+    (git-proofread-hunk-work-count hunk)))
+
+(defun git-proofread--line-position (line)
+  "Return the position of the start of LINE in the current buffer.
+LINE counts from 1 in the whole buffer, ignoring narrowing."
+  (save-restriction
+    (widen)
+    (save-excursion
+      (goto-char (point-min))
+      (forward-line (1- line))
+      (point))))
+
+(defun git-proofread--delete-overlays ()
+  "Delete the overlays of git-proofread in the current buffer."
+  (save-restriction
+    (widen)
+    (remove-overlays nil nil 'git-proofread t)))
+
+(defun git-proofread--highlight-side (hunks side face)
+  "Highlight the lines of HUNKS on SIDE in the current buffer with FACE."
+  (git-proofread--delete-overlays)
+  (dolist (hunk hunks)
+    (let ((start (git-proofread--hunk-start hunk side))
+          (count (git-proofread--hunk-count hunk side)))
+      (unless (zerop count)
+        (let ((overlay (make-overlay
+                        (git-proofread--line-position start)
+                        (git-proofread--line-position (+ start count)))))
+          (overlay-put overlay 'git-proofread t)
+          (overlay-put overlay 'face face)
+          (overlay-put overlay 'priority git-proofread--hunk-priority))))))
+
+;;;; Sessions
+
+(cl-defstruct git-proofread-session
+  "The state shared by the two buffers of a comparison.
+WINDOW-CONFIG is the window configuration to restore when it ends.
+BASE-WINDOW and WORK-WINDOW are the windows it was shown in."
+  base-buffer work-buffer hunks window-config base-window work-window)
+
+(defvar-local git-proofread--session nil
+  "The `git-proofread-session' the current buffer belongs to.")
+
+(defvar-keymap git-proofread-base-map
+  :doc "Keymap added to the read-only base buffer of a session."
+  "n" #'git-proofread-next-hunk
+  "p" #'git-proofread-previous-hunk
+  "g" #'git-proofread-refresh
+  "q" #'git-proofread-quit)
+
+(define-minor-mode git-proofread-mode
+  "Minor mode of the two buffers compared by `git-proofread'.
+Turning it off in either buffer ends the comparison."
+  :lighter " Proofread"
+  (cond
+   ((and git-proofread-mode (not git-proofread--session))
+    (setq git-proofread-mode nil)
+    (user-error "Start a comparison with `git-proofread'"))
+   ((and (not git-proofread-mode) git-proofread--session)
+    (git-proofread--teardown git-proofread--session))))
+
+(defun git-proofread--current-session ()
+  "Return the session of the current buffer, or signal `user-error'."
+  (or git-proofread--session
+      (user-error "No git-proofread comparison in this buffer")))
+
+(defun git-proofread--side (session)
+  "Return the side of SESSION shown in the current buffer: `base' or `work'."
+  (if (eq (current-buffer) (git-proofread-session-base-buffer session))
+      'base
+    'work))
+
+(defun git-proofread--compute (session)
+  "Compute the hunks of SESSION from the current buffer contents."
+  (setf (git-proofread-session-hunks session)
+        (git-proofread--diff-buffers
+         (git-proofread-session-base-buffer session)
+         (git-proofread-session-work-buffer session))))
+
+(defun git-proofread--highlight (session)
+  "Highlight the hunks of SESSION in both of its buffers."
+  (let ((hunks (git-proofread-session-hunks session)))
+    (with-current-buffer (git-proofread-session-base-buffer session)
+      (git-proofread--highlight-side hunks 'base 'git-proofread-removed))
+    (with-current-buffer (git-proofread-session-work-buffer session)
+      (git-proofread--highlight-side hunks 'work 'git-proofread-added))))
+
+(defun git-proofread--show (session)
+  "Show the buffers of SESSION side by side in the selected frame."
+  (delete-other-windows)
+  (let* ((work-window (selected-window))
+         (base-window (split-window work-window nil 'left)))
+    (set-window-buffer work-window (git-proofread-session-work-buffer session))
+    (set-window-buffer base-window (git-proofread-session-base-buffer session))
+    (setf (git-proofread-session-base-window session) base-window
+          (git-proofread-session-work-window session) work-window)))
+
+(defun git-proofread--abandon ()
+  "End the session of the current buffer, which is being killed or reset."
+  (when git-proofread--session
+    (git-proofread--teardown git-proofread--session (current-buffer))))
+
+(defun git-proofread--start (work-buffer rev)
+  "Compare WORK-BUFFER with its file at REV side by side."
+  (let ((base-buffer (git-proofread--make-base-buffer work-buffer rev))
+        (done nil))
+    (unwind-protect
+        (let ((session (make-git-proofread-session
+                        :base-buffer base-buffer :work-buffer work-buffer
+                        :window-config (current-window-configuration))))
+          (git-proofread--compute session)
+          (git-proofread--show session)
+          (dolist (buffer (list base-buffer work-buffer))
+            (with-current-buffer buffer
+              (setq git-proofread--session session)
+              (add-hook 'kill-buffer-hook #'git-proofread--abandon nil t)
+              (add-hook 'change-major-mode-hook #'git-proofread--abandon nil t)
+              (git-proofread-mode 1)))
+          (with-current-buffer base-buffer
+            (use-local-map (make-composed-keymap git-proofread-base-map
+                                                 (current-local-map))))
+          (git-proofread--highlight session)
+          (setq done t))
+      (unless done
+        (kill-buffer base-buffer)))))
+
+(defun git-proofread--teardown (session &optional keep)
+  "End SESSION, removing its overlays and killing its base buffer.
+KEEP is a buffer of SESSION that is already being killed or reset, so
+it is not killed here."
+  (let ((base-buffer (git-proofread-session-base-buffer session)))
+    (dolist (buffer (list base-buffer (git-proofread-session-work-buffer session)))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (when (eq git-proofread--session session)
+            ;; Cleared first so that turning off the mode does not come
+            ;; back here.
+            (setq git-proofread--session nil)
+            (remove-hook 'kill-buffer-hook #'git-proofread--abandon t)
+            (remove-hook 'change-major-mode-hook #'git-proofread--abandon t)
+            (git-proofread--delete-overlays)
+            (git-proofread-mode -1)))))
+    (when (and (buffer-live-p base-buffer) (not (eq base-buffer keep)))
+      (kill-buffer base-buffer))))
+
+(defun git-proofread--windows-unchanged-p (session)
+  "Return non-nil if SESSION's frame still has only the windows it made."
+  (let ((base-window (git-proofread-session-base-window session))
+        (work-window (git-proofread-session-work-window session)))
+    (and (window-live-p base-window)
+         (window-live-p work-window)
+         (eq (window-buffer base-window) (git-proofread-session-base-buffer session))
+         (eq (window-buffer work-window) (git-proofread-session-work-buffer session))
+         (eq (window-frame work-window)
+             (window-configuration-frame
+              (git-proofread-session-window-config session)))
+         (= (length (window-list (window-frame work-window) 'nomini)) 2))))
+
+;;;; Commands
+
+(defun git-proofread ()
+  "Compare the current file with its HEAD version side by side.
+The HEAD version is shown read-only on the left and the file on the
+right.  In a buffer already being compared, start the comparison over."
   (interactive)
-  (pop-to-buffer (git-proofread--make-base-buffer (current-buffer) "HEAD")))
+  (let ((work-buffer (if git-proofread--session
+                         (git-proofread-session-work-buffer git-proofread--session)
+                       (current-buffer))))
+    (when git-proofread--session
+      (git-proofread-quit))
+    (git-proofread--start work-buffer "HEAD")))
+
+(defun git-proofread-quit ()
+  "End the comparison of the current buffer.
+The windows are restored as they were before it, unless they have been
+changed since."
+  (interactive)
+  (let* ((session (git-proofread--current-session))
+         (restore (git-proofread--windows-unchanged-p session)))
+    (git-proofread--teardown session)
+    (when restore
+      (set-window-configuration
+       (git-proofread-session-window-config session)))))
+
+(defun git-proofread-refresh ()
+  "Compute the hunks again from the current buffer contents."
+  (interactive)
+  (let ((session (git-proofread--current-session)))
+    (git-proofread--compute session)
+    (git-proofread--highlight session)))
+
+(defun git-proofread--goto-hunk (session hunk)
+  "Move point to the start of HUNK in both buffers of SESSION."
+  (dolist (side '(base work))
+    (let ((buffer (if (eq side 'base)
+                      (git-proofread-session-base-buffer session)
+                    (git-proofread-session-work-buffer session))))
+      (with-current-buffer buffer
+        (goto-char (git-proofread--line-position
+                    (git-proofread--hunk-start hunk side)))
+        (dolist (window (get-buffer-window-list buffer nil t))
+          (set-window-point window (point)))))))
+
+(defun git-proofread-next-hunk ()
+  "Move to the next hunk in both buffers."
+  (interactive)
+  (let* ((session (git-proofread--current-session))
+         (side (git-proofread--side session))
+         (line (line-number-at-pos nil t))
+         (hunk (cl-find-if (lambda (hunk)
+                             (> (git-proofread--hunk-start hunk side) line))
+                           (git-proofread-session-hunks session))))
+    (unless hunk
+      (user-error "No next hunk"))
+    (git-proofread--goto-hunk session hunk)))
+
+(defun git-proofread-previous-hunk ()
+  "Move to the start of the current or previous hunk in both buffers."
+  (interactive)
+  (let* ((session (git-proofread--current-session))
+         (side (git-proofread--side session))
+         (line (line-number-at-pos nil t))
+         (hunk (cl-find-if (lambda (hunk)
+                             (< (git-proofread--hunk-start hunk side) line))
+                           (git-proofread-session-hunks session)
+                           :from-end t)))
+    (unless hunk
+      (user-error "No previous hunk"))
+    (git-proofread--goto-hunk session hunk)))
 
 (provide 'git-proofread)
 ;;; git-proofread.el ends here
