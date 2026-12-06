@@ -283,5 +283,126 @@
             (should (eq (get-text-property 2 'face) 'font-lock-keyword-face)))
         (remove-hook 'emacs-lisp-mode-hook hook)))))
 
+;;;; Computing the differences
+
+(defun git-proofread-test--hunk-list (hunk)
+  "Return HUNK as (BASE-START BASE-COUNT WORK-START WORK-COUNT)."
+  (list (git-proofread-hunk-base-start hunk) (git-proofread-hunk-base-count hunk)
+        (git-proofread-hunk-work-start hunk) (git-proofread-hunk-work-count hunk)))
+
+(defun git-proofread-test--parse (diff)
+  "Parse DIFF and return its hunks as lists."
+  (mapcar #'git-proofread-test--hunk-list (git-proofread--parse-hunks diff)))
+
+(defmacro git-proofread-test--with-git-config (config &rest body)
+  "Run BODY with CONFIG as the only git configuration.
+CONFIG is the text of a gitconfig file, or nil for an empty one."
+  (declare (indent 1) (debug t))
+  (let ((file (make-symbol "file")))
+    `(let* ((,file (make-temp-file "git-proofread-test-config" nil nil ,config))
+            (process-environment
+             (append (list "GIT_CONFIG_NOSYSTEM=1"
+                           (concat "GIT_CONFIG_GLOBAL=" ,file))
+                     process-environment)))
+       (unwind-protect
+           (progn ,@body)
+         (delete-file ,file)))))
+
+(defun git-proofread-test--diff (base work)
+  "Return the hunks between strings BASE and WORK as lists."
+  (git-proofread-test--with-git-config nil
+    (with-temp-buffer
+      (insert base)
+      (let ((base-buffer (current-buffer)))
+        (with-temp-buffer
+          (insert work)
+          (mapcar #'git-proofread-test--hunk-list
+                  (git-proofread--diff-buffers base-buffer (current-buffer))))))))
+
+(ert-deftest git-proofread-test-parse-hunks ()
+  (should (equal (git-proofread-test--parse "@@ -3,2 +3,4 @@\n") '((3 2 3 4))))
+  (should (equal (git-proofread-test--parse "@@ -3,0 +4,2 @@\n") '((4 0 4 2))))
+  (should (equal (git-proofread-test--parse "@@ -0,0 +1,2 @@\n") '((1 0 1 2))))
+  (should (equal (git-proofread-test--parse "@@ -5,2 +4,0 @@\n") '((5 2 5 0))))
+  (should (equal (git-proofread-test--parse "@@ -3 +3 @@\n") '((3 1 3 1))))
+  (should (equal (git-proofread-test--parse "\
+diff --git a/base b/work
+--- a/base
++++ b/work
+@@ -1,0 +2 @@ (defun foo ()
++@@ -9 +9 @@
+@@ -3 +4 @@ (defun bar ()
+-x
++y
+\\ No newline at end of file
+")
+                 '((2 0 2 1) (3 1 4 1))))
+  (should (equal (git-proofread-test--parse "") nil)))
+
+(ert-deftest git-proofread-test-diff-buffers ()
+  (should (equal (git-proofread-test--diff "a\nb\nc\n" "a\nb\nc\n") nil))
+  (should (equal (git-proofread-test--diff "a\n値を返す\nc\n" "a\n値を返却する\nc\n")
+                 '((2 1 2 1))))
+  (should (equal (git-proofread-test--diff "a\nc\n" "a\nb1\nb2\nc\n") '((2 0 2 2))))
+  (should (equal (git-proofread-test--diff "a\nb\nc\n" "a\nc\n") '((2 1 2 0))))
+  (should (equal (git-proofread-test--diff "b\n" "a\nb\n") '((1 0 1 1))))
+  (should (equal (git-proofread-test--diff "a\n" "a\nb\n") '((2 0 2 1))))
+  (should (equal (git-proofread-test--diff "a\nb\nc\nd\n" "A\nb\nc\nD\n")
+                 '((1 1 1 1) (4 1 4 1))))
+  (should (equal (git-proofread-test--diff "" "") nil))
+  (should (equal (git-proofread-test--diff "" "a\nb\n") '((1 0 1 2))))
+  (should (equal (git-proofread-test--diff "a\nb\n" "") '((1 2 1 0))))
+  (should (equal (git-proofread-test--diff "a\nb\n" "a\nb") '((2 1 2 1)))))
+
+(ert-deftest git-proofread-test-diff-buffers-ignores-coding-system ()
+  (git-proofread-test--with-git-config nil
+    (with-temp-buffer
+      (insert ";; 値を返す\n")
+      (setq buffer-file-coding-system 'utf-8-unix)
+      (let ((base-buffer (current-buffer)))
+        (with-temp-buffer
+          (insert ";; 値を返す\n")
+          (setq buffer-file-coding-system 'japanese-shift-jis-dos)
+          (should (equal (git-proofread--diff-buffers base-buffer (current-buffer))
+                         nil)))))))
+
+(ert-deftest git-proofread-test-diff-buffers-ignores-narrowing ()
+  (git-proofread-test--with-git-config nil
+    (with-temp-buffer
+      (insert "a\nb\n")
+      (let ((base-buffer (current-buffer)))
+        (with-temp-buffer
+          (insert "a\nB\n")
+          (narrow-to-region (point-min) 2)
+          (should (equal (mapcar #'git-proofread-test--hunk-list
+                                 (git-proofread--diff-buffers base-buffer
+                                                              (current-buffer)))
+                         '((2 1 2 1)))))))))
+
+(ert-deftest git-proofread-test-diff-buffers-ignores-user-config ()
+  (git-proofread-test--with-git-config "\
+[diff]
+	context = 5
+	interHunkContext = 5
+	algorithm = minimal
+	external = false
+	noprefix = true
+[color]
+	diff = always
+	ui = always
+"
+    (with-temp-buffer
+      (insert "a\nb\nc\nd\n")
+      (let ((base-buffer (current-buffer)))
+        (with-temp-buffer
+          (insert "A\nb\nc\nD\n")
+          (should (equal (mapcar #'git-proofread-test--hunk-list
+                                 (git-proofread--diff-buffers base-buffer
+                                                              (current-buffer)))
+                         '((1 1 1 1) (4 1 4 1)))))))))
+
+(ert-deftest git-proofread-test-diff-buffers-binary ()
+  (should-error (git-proofread-test--diff "" "a\0b\n") :type 'user-error))
+
 (provide 'git-proofread-test)
 ;;; git-proofread-test.el ends here

@@ -31,6 +31,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'subr-x)
 
 (defgroup git-proofread nil
@@ -178,6 +179,84 @@ If the file does not exist in REV, the buffer is empty."
       (unless done
         (kill-buffer buffer)))
     buffer))
+
+;;;; Computing the differences
+
+(cl-defstruct git-proofread-hunk
+  "A region that differs between the base version and the working file.
+Lines are numbered from 1.  Each side covers COUNT lines from START.
+When COUNT is 0, START is the line before which the other side's lines
+would be inserted; it is one past the last line at the end of a file."
+  base-start base-count work-start work-count)
+
+(defconst git-proofread--hunk-header-regexp
+  "^@@ -\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? \\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@"
+  "Regexp matching a hunk header of git diff, capturing its four numbers.")
+
+(defun git-proofread--hunk-side (start count)
+  "Return (START . COUNT) of one side of a hunk header as numbers.
+START and COUNT are the strings in the header; a missing COUNT means 1.
+For a COUNT of 0, git gives the line after which lines are inserted,
+so the line before which they are inserted is returned instead."
+  (let ((start (string-to-number start))
+        (count (if count (string-to-number count) 1)))
+    (cons (if (zerop count) (1+ start) start) count)))
+
+(defun git-proofread--parse-hunks (diff)
+  "Return the list of `git-proofread-hunk' in DIFF, a git diff -U0 output."
+  (let ((hunks nil)
+        (pos 0))
+    (while (string-match git-proofread--hunk-header-regexp diff pos)
+      (pcase-let ((`(,base-start . ,base-count)
+                   (git-proofread--hunk-side (match-string 1 diff)
+                                             (match-string 2 diff)))
+                  (`(,work-start . ,work-count)
+                   (git-proofread--hunk-side (match-string 3 diff)
+                                             (match-string 4 diff))))
+        (push (make-git-proofread-hunk
+               :base-start base-start :base-count base-count
+               :work-start work-start :work-count work-count)
+              hunks))
+      (setq pos (match-end 0)))
+    (nreverse hunks)))
+
+(defun git-proofread--write-buffer (buffer file)
+  "Write the whole of BUFFER to FILE as UTF-8 with LF line ends.
+Both sides are written alike so that differences in coding systems,
+such as CRLF line ends, do not show up as changes."
+  (with-current-buffer buffer
+    (save-restriction
+      (widen)
+      (let ((coding-system-for-write 'utf-8-unix))
+        (write-region nil nil file nil 'silent)))))
+
+(defun git-proofread--diff-buffers (base-buffer work-buffer)
+  "Return the list of `git-proofread-hunk' from BASE-BUFFER to WORK-BUFFER."
+  (let ((base-file (make-temp-file "git-proofread-base"))
+        (work-file (make-temp-file "git-proofread-work")))
+    (unwind-protect
+        (progn
+          (git-proofread--write-buffer base-buffer base-file)
+          (git-proofread--write-buffer work-buffer work-file)
+          (with-temp-buffer
+            (pcase-let ((`(,status . ,stderr)
+                         ;; The work buffer's directory may not exist yet.
+                         (let ((default-directory temporary-file-directory))
+                           (git-proofread--call-git
+                            (list "diff" "--no-index" "--no-color" "--no-ext-diff"
+                                  "--no-textconv" "-U0" "--inter-hunk-context=0"
+                                  "--histogram" "--" base-file work-file)))))
+              ;; git exits with 1 both for differences and for errors
+              ;; such as an unreadable file; only the former has output.
+              (unless (or (eql status 0)
+                          (and (eql status 1) (> (buffer-size) 0)))
+                (user-error "Git diff failed: %s" stderr)))
+            (goto-char (point-min))
+            (when (re-search-forward "^Binary files " nil t)
+              (user-error "Binary content cannot be compared"))
+            (git-proofread--parse-hunks (buffer-string))))
+      (delete-file base-file)
+      (delete-file work-file))))
 
 (defun git-proofread--show-base ()
   "Show the HEAD version of the current file in another window."
