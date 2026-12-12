@@ -428,14 +428,29 @@ the comparison started."
            (progn (git-proofread) ,@body)
          (mapc #'kill-buffer (git-proofread-test--base-buffers))))))
 
+(defun git-proofread-test--overlays (property)
+  "Return the overlays of git-proofread having PROPERTY, in buffer order."
+  (sort (cl-remove-if-not (lambda (overlay)
+                            (and (overlay-get overlay 'git-proofread)
+                                 (overlay-get overlay property)))
+                          (save-restriction
+                            (widen)
+                            (overlays-in (point-min) (point-max))))
+        (lambda (a b) (< (overlay-start a) (overlay-start b)))))
+
 (defun git-proofread-test--highlighted ()
   "Return the text and face of each hunk overlay in the current buffer."
   (mapcar (lambda (overlay)
             (list (buffer-substring (overlay-start overlay) (overlay-end overlay))
                   (overlay-get overlay 'face)))
-          (sort (cl-remove-if-not (lambda (overlay) (overlay-get overlay 'git-proofread))
-                                  (overlays-in (point-min) (point-max)))
-                (lambda (a b) (< (overlay-start a) (overlay-start b))))))
+          (git-proofread-test--overlays 'face)))
+
+(defun git-proofread-test--fillers ()
+  "Return the line and text of each filler in the current buffer."
+  (mapcar (lambda (overlay)
+            (list (line-number-at-pos (overlay-start overlay) t)
+                  (substring-no-properties (overlay-get overlay 'before-string))))
+          (git-proofread-test--overlays 'before-string)))
 
 (defun git-proofread-test--line (buffer)
   "Return the line of the point of BUFFER's window."
@@ -463,6 +478,45 @@ the comparison started."
     (with-current-buffer (car (git-proofread-test--base-buffers))
       (should (equal (git-proofread-test--highlighted)
                      '(("2\n" git-proofread-removed) ("6\n" git-proofread-removed)))))))
+
+(ert-deftest git-proofread-test-session-fillers ()
+  (git-proofread-test--with-session "1\n2\n3\n4\n5\n6\n" "1\nX\n3\n4\nY\n5\n"
+    (should (equal (git-proofread-test--fillers) '((7 "\n"))))
+    (with-current-buffer (car (git-proofread-test--base-buffers))
+      (should (equal (git-proofread-test--fillers) '((5 "\n"))))
+      (let ((filler (overlay-get (car (git-proofread-test--overlays 'before-string))
+                                 'before-string)))
+        (should (eq (get-text-property 0 'face filler) 'git-proofread-filler)))))
+  (git-proofread-test--with-session "a\nb\nc\n" "a\nB1\nB2\nB3\nc\n"
+    (should-not (git-proofread-test--fillers))
+    (with-current-buffer (car (git-proofread-test--base-buffers))
+      (should (equal (git-proofread-test--fillers) '((3 "\n\n"))))))
+  (git-proofread-test--with-session "" "a\nb\n"
+    (with-current-buffer (car (git-proofread-test--base-buffers))
+      (should (equal (git-proofread-test--fillers) '((1 "\n\n"))))))
+  (git-proofread-test--with-session "a\nb" "a\nb\nc\n"
+    (with-current-buffer (car (git-proofread-test--base-buffers))
+      (should (equal (git-proofread-test--fillers) '((2 "\n\n"))))
+      (let ((filler (overlay-get (car (git-proofread-test--overlays 'before-string))
+                                 'before-string)))
+        (should-not (get-text-property 0 'face filler))
+        (should (eq (get-text-property 1 'face filler) 'git-proofread-filler))))))
+
+(ert-deftest git-proofread-test-session-truncate-lines ()
+  (git-proofread-test--with-session "1\n" "2\n"
+    (should truncate-lines)
+    (should (with-current-buffer (car (git-proofread-test--base-buffers))
+              truncate-lines))
+    (git-proofread-quit)
+    (should-not truncate-lines)
+    (should-not (local-variable-p 'truncate-lines)))
+  (git-proofread-test--with-session "1\n" "2\n"
+    (git-proofread-quit)
+    (setq truncate-lines 'keep)
+    (git-proofread)
+    (should (eq truncate-lines t))
+    (git-proofread-quit)
+    (should (eq truncate-lines 'keep))))
 
 (ert-deftest git-proofread-test-session-navigation ()
   (git-proofread-test--with-session "1\n2\n3\n4\n5\n6\n" "1\nX\n3\n4\nY\n5\n"

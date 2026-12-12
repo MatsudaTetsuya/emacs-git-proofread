@@ -267,6 +267,12 @@ such as CRLF line ends, do not show up as changes."
 (defface git-proofread-added '((t :inherit diff-added))
   "Face for the lines of a hunk in the working file.")
 
+(defface git-proofread-filler
+  '((((class color) (background light)) :background "grey90" :extend t)
+    (((class color) (background dark)) :background "grey20" :extend t)
+    (t :inverse-video t :extend t))
+  "Face for the empty lines that keep the two sides aligned.")
+
 (defconst git-proofread--hunk-priority -60
   "Overlay priority of hunks.
 It is below `hl-line-overlay-priority' so that the current line stays
@@ -300,27 +306,54 @@ LINE counts from 1 in the whole buffer, ignoring narrowing."
     (widen)
     (remove-overlays nil nil 'git-proofread t)))
 
+(defun git-proofread--add-filler (line rows)
+  "Show ROWS empty lines before LINE in the current buffer.
+LINE may be one past the last line."
+  (let* ((position (git-proofread--line-position line))
+         (overlay (make-overlay position position))
+         (filler (propertize (make-string rows ?\n)
+                             'face 'git-proofread-filler)))
+    (overlay-put overlay 'git-proofread t)
+    (overlay-put overlay 'before-string
+                 ;; Past the last line of a file without a final newline,
+                 ;; POSITION is still on that line.
+                 (if (save-restriction
+                       (widen)
+                       (save-excursion (goto-char position) (bolp)))
+                     filler
+                   (concat "\n" filler)))))
+
 (defun git-proofread--highlight-side (hunks side face)
-  "Highlight the lines of HUNKS on SIDE in the current buffer with FACE."
+  "Highlight the lines of HUNKS on SIDE in the current buffer with FACE.
+Where SIDE has fewer lines than the other side, add empty lines after
+them."
   (git-proofread--delete-overlays)
   (dolist (hunk hunks)
-    (let ((start (git-proofread--hunk-start hunk side))
-          (count (git-proofread--hunk-count hunk side)))
+    (let* ((start (git-proofread--hunk-start hunk side))
+           (count (git-proofread--hunk-count hunk side))
+           (missing (- (git-proofread--hunk-count
+                        hunk (if (eq side 'base) 'work 'base))
+                       count)))
       (unless (zerop count)
         (let ((overlay (make-overlay
                         (git-proofread--line-position start)
                         (git-proofread--line-position (+ start count)))))
           (overlay-put overlay 'git-proofread t)
           (overlay-put overlay 'face face)
-          (overlay-put overlay 'priority git-proofread--hunk-priority))))))
+          (overlay-put overlay 'priority git-proofread--hunk-priority)))
+      (when (> missing 0)
+        (git-proofread--add-filler (+ start count) missing)))))
 
 ;;;; Sessions
 
 (cl-defstruct git-proofread-session
   "The state shared by the two buffers of a comparison.
 WINDOW-CONFIG is the window configuration to restore when it ends.
-BASE-WINDOW and WORK-WINDOW are the windows it was shown in."
-  base-buffer work-buffer hunks window-config base-window work-window)
+BASE-WINDOW and WORK-WINDOW are the windows it was shown in.
+TRUNCATE-LINES is (LOCAL . VALUE) of the working buffer's
+`truncate-lines' before it, LOCAL meaning it had a local value."
+  base-buffer work-buffer hunks window-config base-window work-window
+  truncate-lines)
 
 (defvar-local git-proofread--session nil
   "The `git-proofread-session' the current buffer belongs to.")
@@ -392,7 +425,11 @@ Turning it off in either buffer ends the comparison."
     (unwind-protect
         (let ((session (make-git-proofread-session
                         :base-buffer base-buffer :work-buffer work-buffer
-                        :window-config window-config)))
+                        :window-config window-config
+                        :truncate-lines
+                        (with-current-buffer work-buffer
+                          (cons (local-variable-p 'truncate-lines)
+                                truncate-lines)))))
           (git-proofread--compute session)
           (git-proofread--show session)
           (dolist (buffer (list base-buffer work-buffer))
@@ -400,6 +437,8 @@ Turning it off in either buffer ends the comparison."
               (setq git-proofread--session session)
               (add-hook 'kill-buffer-hook #'git-proofread--abandon nil t)
               (add-hook 'change-major-mode-hook #'git-proofread--abandon nil t)
+              ;; A wrapped line takes more rows on one side only.
+              (setq truncate-lines t)
               (git-proofread-mode 1)))
           (with-current-buffer base-buffer
             (use-local-map (make-composed-keymap git-proofread-base-map
@@ -425,6 +464,12 @@ major mode."
             (remove-hook 'kill-buffer-hook #'git-proofread--abandon t)
             (remove-hook 'change-major-mode-hook #'git-proofread--abandon t)
             (git-proofread--delete-overlays)
+            (when (eq buffer (git-proofread-session-work-buffer session))
+              (pcase-let ((`(,local . ,value)
+                           (git-proofread-session-truncate-lines session)))
+                (if local
+                    (setq truncate-lines value)
+                  (kill-local-variable 'truncate-lines))))
             (git-proofread-mode -1)))))
     (when (buffer-live-p base-buffer)
       (if (eq base-buffer busy)
