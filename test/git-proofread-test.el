@@ -494,13 +494,17 @@ the comparison started."
   (git-proofread-test--with-session "" "a\nb\n"
     (with-current-buffer (car (git-proofread-test--base-buffers))
       (should (equal (git-proofread-test--fillers) '((1 "\n\n"))))))
-  (git-proofread-test--with-session "a\nb" "a\nb\nc\n"
-    (with-current-buffer (car (git-proofread-test--base-buffers))
-      (should (equal (git-proofread-test--fillers) '((2 "\n\n"))))
-      (let ((filler (overlay-get (car (git-proofread-test--overlays 'before-string))
-                                 'before-string)))
-        (should-not (get-text-property 0 'face filler))
-        (should (eq (get-text-property 1 'face filler) 'git-proofread-filler))))))
+  (git-proofread-test--with-session "a\nb\nc\n" "a\nb"
+    (should (equal (git-proofread-test--fillers) '((2 " \n\n"))))
+    (let ((filler (overlay-get (car (git-proofread-test--overlays 'before-string))
+                               'before-string)))
+      (should (get-text-property 0 'cursor filler))
+      (should-not (get-text-property 1 'face filler))
+      (should (eq (get-text-property 2 'face filler) 'git-proofread-filler)))
+    (goto-char (point-max))
+    (insert "!")
+    (should (= (overlay-start (car (git-proofread-test--overlays 'before-string)))
+               (point-max)))))
 
 (ert-deftest git-proofread-test-session-truncate-lines ()
   (git-proofread-test--with-session "1\n" "2\n"

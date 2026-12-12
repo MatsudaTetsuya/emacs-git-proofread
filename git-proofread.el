@@ -310,18 +310,21 @@ LINE counts from 1 in the whole buffer, ignoring narrowing."
   "Show ROWS empty lines before LINE in the current buffer.
 LINE may be one past the last line."
   (let* ((position (git-proofread--line-position line))
-         (overlay (make-overlay position position))
          (filler (propertize (make-string rows ?\n)
-                             'face 'git-proofread-filler)))
+                             'face 'git-proofread-filler))
+         (overlay nil))
+    (if (save-restriction
+          (widen)
+          (save-excursion (goto-char position) (bolp)))
+        (setq overlay (make-overlay position position))
+      ;; Past the last line of a file without a final newline, POSITION
+      ;; is still on that line.  The overlay follows text added there so
+      ;; that it does not split the line, and the cursor is shown on the
+      ;; space, as it is not shown on a newline in the string.
+      (setq overlay (make-overlay position position nil t t))
+      (setq filler (concat (propertize " " 'cursor t) "\n" filler)))
     (overlay-put overlay 'git-proofread t)
-    (overlay-put overlay 'before-string
-                 ;; Past the last line of a file without a final newline,
-                 ;; POSITION is still on that line.
-                 (if (save-restriction
-                       (widen)
-                       (save-excursion (goto-char position) (bolp)))
-                     filler
-                   (concat "\n" filler)))))
+    (overlay-put overlay 'before-string filler)))
 
 (defun git-proofread--highlight-side (hunks side face)
   "Highlight the lines of HUNKS on SIDE in the current buffer with FACE.
