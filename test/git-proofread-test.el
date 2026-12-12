@@ -513,9 +513,7 @@ the comparison started."
               truncate-lines))
     (git-proofread-quit)
     (should-not truncate-lines)
-    (should-not (local-variable-p 'truncate-lines)))
-  (git-proofread-test--with-session "1\n" "2\n"
-    (git-proofread-quit)
+    (should-not (local-variable-p 'truncate-lines))
     (setq truncate-lines 'keep)
     (git-proofread)
     (should (eq truncate-lines t))
