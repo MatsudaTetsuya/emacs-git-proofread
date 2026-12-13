@@ -58,7 +58,7 @@ If nil, they are updated only by `git-proofread-refresh'."
 
 ;;;; Running git
 
-(defun git-proofread--call-git (args)
+(defun git-proofread--call-git (&rest args)
   "Run git with ARGS, inserting its standard output undecoded at point.
 Return a cons (STATUS . STDERR) of git's exit status and error output."
   (let ((stderr-file (make-temp-file "git-proofread-stderr"))
@@ -83,15 +83,20 @@ Return a cons (STATUS . STDERR) of git's exit status and error output."
                   (string-trim (buffer-string)))))
       (delete-file stderr-file))))
 
+(defun git-proofread--insert-git (&rest args)
+  "Run git with ARGS, inserting its standard output undecoded at point.
+Signal `user-error' with git's error output if git fails."
+  (pcase-let ((`(,status . ,stderr) (apply #'git-proofread--call-git args)))
+    (unless (eql status 0)
+      (user-error "Git %s failed: %s" (car args) stderr))))
+
 (defun git-proofread--git (&rest args)
   "Run git with ARGS and return its output without the final newline.
 Signal `user-error' with git's error output if git fails."
   (with-temp-buffer
-    (pcase-let ((`(,status . ,stderr) (git-proofread--call-git args)))
-      (unless (eql status 0)
-        (user-error "Git %s failed: %s" (car args) stderr))
-      (string-remove-suffix
-       "\n" (decode-coding-string (buffer-string) 'utf-8)))))
+    (apply #'git-proofread--insert-git args)
+    (string-remove-suffix
+     "\n" (decode-coding-string (buffer-string) 'utf-8))))
 
 ;;;; Locating the file in the repository
 
@@ -113,18 +118,6 @@ root."
      ((string-empty-p entry) nil)
      ((string-match-p "\\`100[0-7]\\{3\\} blob " entry) t)
      (t (user-error "%s is not a regular file in %s" path rev)))))
-
-(defun git-proofread--insert-revision-file (rev path coding)
-  "Insert the content of PATH in REV at point, decoded with CODING.
-The content goes through the same filters as a checkout, such as
-end-of-line conversion.  Run git in the repository root."
-  (let ((start (point)))
-    (pcase-let ((`(,status . ,stderr)
-                 (git-proofread--call-git
-                  (list "cat-file" "--filters" (concat rev ":" path)))))
-      (unless (eql status 0)
-        (user-error "Git cat-file failed: %s" stderr)))
-    (decode-coding-region start (point) coding)))
 
 (defun git-proofread--local-file (buffer)
   "Return the local file BUFFER visits, or signal `user-error'."
@@ -155,7 +148,11 @@ If the file does not exist in REV, the buffer is empty."
     (unwind-protect
         (with-current-buffer buffer
           (when exists
-            (git-proofread--insert-revision-file rev path coding)
+            ;; The filters are the conversions of a checkout, such as
+            ;; that of line ends.
+            (git-proofread--insert-git "cat-file" "--filters"
+                                       (concat rev ":" path))
+            (decode-coding-region (point-min) (point-max) coding)
             (setq buffer-file-coding-system last-coding-system-used))
           (goto-char (point-min))
           ;; Mode hooks would start eglot, flymake and the like in a
@@ -235,9 +232,9 @@ such as CRLF line ends, do not show up as changes."
                          ;; The work buffer's directory may not exist yet.
                          (let ((default-directory temporary-file-directory))
                            (git-proofread--call-git
-                            (list "diff" "--no-index" "--no-color" "--no-ext-diff"
-                                  "--no-textconv" "-U0" "--inter-hunk-context=0"
-                                  "--histogram" "--" base-file work-file)))))
+                            "diff" "--no-index" "--no-color" "--no-ext-diff"
+                            "--no-textconv" "-U0" "--inter-hunk-context=0"
+                            "--histogram" "--" base-file work-file))))
               ;; git exits with 1 both for differences and for errors
               ;; such as an unreadable file; only the former has output.
               (unless (or (eql status 0)
