@@ -27,6 +27,12 @@
 ;; base version is shown read-only on the left and the working file is
 ;; edited on the right.
 ;;
+;; The commands of a comparison are in `git-proofread-command-map'.
+;; Its keys work as they are in the base buffer.  No key is bound in
+;; the working buffer by default; to use the keys there under C-c p:
+;;
+;;   (keymap-set git-proofread-mode-map "C-c p" git-proofread-command-map)
+;;
 ;; It depends only on Emacs and the git command.
 
 ;;; Code:
@@ -323,6 +329,17 @@ LINE counts from 1 in the whole buffer, ignoring narrowing."
           (git-proofread--line-position
            (+ start (git-proofread--hunk-count hunk side))))))
 
+(defun git-proofread--hunk-at (hunks side line)
+  "Return the hunk of HUNKS on LINE of SIDE, or nil if there is none.
+A hunk without lines on SIDE is on the line its filler is shown before."
+  (cl-find-if (lambda (hunk)
+                (let ((start (git-proofread--hunk-start hunk side))
+                      (count (git-proofread--hunk-count hunk side)))
+                  (if (zerop count)
+                      (= line start)
+                    (and (<= start line) (< line (+ start count))))))
+              hunks))
+
 (defun git-proofread--delete-overlays ()
   "Delete the overlays of git-proofread in the current buffer."
   (save-restriction
@@ -590,6 +607,8 @@ A line is shown if its row is one of the HEIGHT rows from TOP."
 
 (cl-defstruct git-proofread-session
   "The state shared by the two buffers of a comparison.
+HUNKS-TICK is the `buffer-chars-modified-tick' of the working buffer
+when HUNKS were computed.
 WINDOW-CONFIG is the window configuration to restore when it ends.
 BASE-WINDOW and WORK-WINDOW are the windows it was shown in.
 SAVED-SETTINGS has (VARIABLE LOCAL . VALUE) for each variable of
@@ -601,18 +620,31 @@ FACING is (SIDE POINT . LINE): the other window's point was last put
 on LINE, unless out of view, for POINT on SIDE.
 REFINED maps (BASE-TEXT . WORK-TEXT) of each hunk changing lines to its
 changed characters, as returned by `git-proofread--changed-chars'."
-  base-buffer work-buffer hunks window-config base-window work-window
+  base-buffer work-buffer hunks hunks-tick window-config base-window work-window
   saved-settings base-view work-view facing refined)
 
 (defvar-local git-proofread--session nil
   "The `git-proofread-session' the current buffer belongs to.")
 
-(defvar-keymap git-proofread-base-map
-  :doc "Keymap added to the read-only base buffer of a session."
+(defvar-keymap git-proofread-command-map
+  :doc "Keymap of the commands of a comparison.
+Its keys work as they are in the read-only base buffer.  To use them in
+the working buffer, bind this keymap to a prefix key in
+`git-proofread-mode-map'.  With `repeat-mode', its keys can then be
+repeated without the prefix."
+  :repeat (:exit (git-proofread-quit))
   "n" #'git-proofread-next-hunk
   "p" #'git-proofread-previous-hunk
+  "r" #'git-proofread-revert-hunk
   "g" #'git-proofread-refresh
   "q" #'git-proofread-quit)
+
+(defvar-keymap git-proofread-mode-map
+  :doc "Keymap of `git-proofread-mode'.
+It binds no keys, so as not to hide the keys of other modes.  To use
+`git-proofread-command-map' under \\`C-c p', add:
+
+  (keymap-set git-proofread-mode-map \"C-c p\" git-proofread-command-map)")
 
 (define-minor-mode git-proofread-mode
   "Minor mode of the two buffers compared by `git-proofread'.
@@ -659,10 +691,19 @@ Turning it off in either buffer ends the comparison."
 
 (defun git-proofread--compute (session)
   "Compute the hunks of SESSION from the current buffer contents."
-  (setf (git-proofread-session-hunks session)
-        (git-proofread--diff-buffers
-         (git-proofread-session-base-buffer session)
-         (git-proofread-session-work-buffer session))))
+  (let ((work-buffer (git-proofread-session-work-buffer session)))
+    (setf (git-proofread-session-hunks session)
+          (git-proofread--diff-buffers
+           (git-proofread-session-base-buffer session) work-buffer)
+          (git-proofread-session-hunks-tick session)
+          (buffer-chars-modified-tick work-buffer)
+          ;; The line it keeps is of the old hunks.
+          (git-proofread-session-facing session) nil)))
+
+(defun git-proofread--update (session)
+  "Compute and highlight the hunks of SESSION again."
+  (git-proofread--compute session)
+  (git-proofread--highlight session))
 
 (defun git-proofread--highlight (session)
   "Highlight the hunks of SESSION in both of its buffers."
@@ -755,7 +796,7 @@ The results for hunks whose text has not changed are reused."
                 (set (make-local-variable variable) value))
               (git-proofread-mode 1)))
           (with-current-buffer base-buffer
-            (use-local-map (make-composed-keymap git-proofread-base-map
+            (use-local-map (make-composed-keymap git-proofread-command-map
                                                  (current-local-map))))
           (git-proofread--highlight session)
           (git-proofread--sync session 'work)
@@ -957,8 +998,7 @@ changed since."
   "Compute the hunks again from the current buffer contents."
   (interactive)
   (let ((session (git-proofread--current-session)))
-    (git-proofread--compute session)
-    (git-proofread--highlight session)
+    (git-proofread--update session)
     (git-proofread--sync session (git-proofread--side session))))
 
 (defun git-proofread--goto-hunk (session hunk)
@@ -1007,6 +1047,38 @@ A buffer narrowed to exclude the hunk is widened."
     (unless hunk
       (user-error "No previous hunk"))
     (git-proofread--goto-hunk session hunk)))
+
+(defun git-proofread-revert-hunk ()
+  "Replace the hunk at point in the working file with the base version."
+  (interactive)
+  (let* ((session (git-proofread--current-session))
+         (base-buffer (git-proofread-session-base-buffer session))
+         (work-buffer (git-proofread-session-work-buffer session)))
+    ;; Line numbers of hunks computed before an edit would replace
+    ;; lines unrelated to the hunk at point.
+    (unless (= (git-proofread-session-hunks-tick session)
+               (buffer-chars-modified-tick work-buffer))
+      (git-proofread--update session))
+    (let* ((hunk (or (git-proofread--hunk-at (git-proofread-session-hunks session)
+                                             (git-proofread--side session)
+                                             (line-number-at-pos nil t))
+                     (user-error "No hunk at point")))
+           (text (with-current-buffer base-buffer
+                   (save-restriction
+                     (widen)
+                     (pcase-let ((`(,start . ,end)
+                                  (git-proofread--hunk-region hunk 'base)))
+                       (buffer-substring-no-properties start end))))))
+      (with-current-buffer work-buffer
+        (save-restriction
+          (widen)
+          (pcase-let ((`(,start . ,end) (git-proofread--hunk-region hunk 'work)))
+            (save-excursion
+              (goto-char start)
+              (delete-region start end)
+              (insert text))))))
+    (git-proofread--update session)
+    (git-proofread--sync session (git-proofread--side session))))
 
 (provide 'git-proofread)
 ;;; git-proofread.el ends here
