@@ -404,6 +404,60 @@ diff --git a/base b/work
 (ert-deftest git-proofread-test-diff-buffers-binary ()
   (should-error (git-proofread-test--diff "" "a\0b\n") :type 'user-error))
 
+;;;; Mapping lines between the sides
+
+(defconst git-proofread-test--mapping-hunks
+  (list (make-git-proofread-hunk :base-start 3 :base-count 0 :work-start 3 :work-count 3)
+        (make-git-proofread-hunk :base-start 6 :base-count 1 :work-start 9 :work-count 2)
+        (make-git-proofread-hunk :base-start 9 :base-count 2 :work-start 13 :work-count 0))
+  "Hunks with rows laid out as follows (F is a filler row):
+row   0 1 2 3 4 5 6 7 8 9 10 11 12 13 14
+base  1 2 F F F 3 4 5 6 F 7  8  9  10 11
+work  1 2 3 4 5 6 7 8 9 10 11 12 F  F  13")
+
+(ert-deftest git-proofread-test-line-row ()
+  (let ((hunks git-proofread-test--mapping-hunks))
+    (should (equal (mapcar (lambda (line) (git-proofread--line-row hunks 'base line))
+                           '(1 2 3 6 7 10 11))
+                   '(0 1 5 8 10 13 14)))
+    (should (equal (mapcar (lambda (line) (git-proofread--line-row hunks 'work line))
+                           '(1 3 10 12 13))
+                   '(0 2 9 11 14)))
+    (should (equal (mapcar (lambda (line) (git-proofread--filler-before hunks 'base line))
+                           '(3 4 7))
+                   '(3 0 1)))
+    (should (= (git-proofread--filler-before hunks 'work 13) 2))))
+
+(ert-deftest git-proofread-test-row-line ()
+  (let ((hunks git-proofread-test--mapping-hunks))
+    (should (equal (mapcar (lambda (row) (git-proofread--row-line hunks 'base row))
+                           '(1 2 3 5 6 9 10 14 15))
+                   '((2 . 0) (3 . 0) (3 . 1) (3 . 3) (4 . 0) (7 . 0) (7 . 1)
+                     (11 . 0) (12 . 0))))
+    (should (equal (mapcar (lambda (row) (git-proofread--row-line hunks 'work row))
+                           '(9 11 12 13 14))
+                   '((10 . 0) (12 . 0) (13 . 0) (13 . 1) (13 . 2))))
+    (should (equal (git-proofread--row-line nil 'base 4) '(5 . 0)))))
+
+(ert-deftest git-proofread-test-clamp-line ()
+  (let ((hunks git-proofread-test--mapping-hunks))
+    (should (= (git-proofread--clamp-line hunks 'base 4 5 3) 4))
+    (should (= (git-proofread--clamp-line hunks 'base 4 3 3) 3))
+    (should (= (git-proofread--clamp-line hunks 'base 1 3 3) 3))
+    (should (= (git-proofread--clamp-line hunks 'base 3 1 3) 2))
+    (should (= (git-proofread--clamp-line hunks 'base 7 9 3) 7))
+    (should (= (git-proofread--clamp-line hunks 'base 11 9 3) 8))
+    (should (= (git-proofread--clamp-line hunks 'work 13 10 3) 12))))
+
+(ert-deftest git-proofread-test-map-line ()
+  (let ((hunks git-proofread-test--mapping-hunks))
+    (should (equal (mapcar (lambda (line) (git-proofread--map-line hunks 'work line))
+                           '(1 3 5 6 9 10 11 13))
+                   '(1 3 3 3 6 7 7 11)))
+    (should (equal (mapcar (lambda (line) (git-proofread--map-line hunks 'base line))
+                           '(2 3 6 7 9 10 11))
+                   '(2 6 9 11 13 13 13)))))
+
 ;;;; Sessions
 
 (defun git-proofread-test--base-buffers ()
@@ -519,6 +573,72 @@ the comparison started."
     (should (eq truncate-lines t))
     (git-proofread-quit)
     (should (eq truncate-lines 'keep))))
+
+(defun git-proofread-test--numbered (lines)
+  "Return LINES, a list of strings, as the text of a file."
+  (mapconcat (lambda (line) (concat line "\n")) lines ""))
+
+(defun git-proofread-test--start-line (window)
+  "Return the line at the start of WINDOW."
+  (with-current-buffer (window-buffer window)
+    (line-number-at-pos (window-start window) t)))
+
+(ert-deftest git-proofread-test-session-sync ()
+  (let ((base (mapcar #'number-to-string (number-sequence 1 40))))
+    (git-proofread-test--with-session
+        (git-proofread-test--numbered base)
+        (git-proofread-test--numbered (append (take 2 base) '("a" "b" "c") (nthcdr 2 base)))
+      (let* ((work-window (selected-window))
+             (base-window (window-in-direction 'left work-window)))
+        (set-window-start work-window (git-proofread--line-position 10))
+        (run-hooks 'post-command-hook)
+        (should (= (git-proofread-test--start-line base-window) 7))
+        (set-window-start work-window (git-proofread--line-position 4))
+        (run-hooks 'post-command-hook)
+        (should (= (git-proofread-test--start-line base-window) 3))
+        (goto-char (git-proofread--line-position 12))
+        (forward-char 1)
+        (run-hooks 'post-command-hook)
+        (with-current-buffer (window-buffer base-window)
+          (should (= (window-point base-window)
+                     (1+ (git-proofread--line-position 9)))))
+        (with-current-buffer (window-buffer base-window)
+          (set-window-start base-window (git-proofread--line-position 20))
+          (set-window-point base-window (git-proofread--line-position 25)))
+        (run-hooks 'post-command-hook)
+        (should (= (git-proofread-test--start-line work-window) 23))
+        (should (= (line-number-at-pos (window-point work-window) t) 23))
+        (with-current-buffer (window-buffer base-window)
+          (should (= (git-proofread-test--start-line base-window) 20))
+          (should (= (line-number-at-pos (window-point base-window) t) 25))
+          (set-window-start base-window (git-proofread--line-position 3)))
+        (run-hooks 'post-command-hook)
+        (should (= (git-proofread-test--start-line work-window) 3))
+        (with-current-buffer (window-buffer base-window)
+          (set-window-start base-window (git-proofread--line-position 30)))
+        (set-window-start work-window (git-proofread--line-position 10))
+        (run-hooks 'post-command-hook)
+        (should (= (git-proofread-test--start-line base-window) 7))
+        (set-window-start work-window (git-proofread--line-position 33))
+        (goto-char (git-proofread--line-position 36))
+        (run-hooks 'post-command-hook)
+        (with-current-buffer (window-buffer base-window)
+          (should (= (line-number-at-pos (window-point base-window) t) 33)))))))
+
+(ert-deftest git-proofread-test-session-sync-tall-filler ()
+  (let ((base (mapcar #'number-to-string (number-sequence 1 40))))
+    (git-proofread-test--with-session
+        (git-proofread-test--numbered base)
+        (git-proofread-test--numbered
+         (append (take 2 base) (make-list 100 "new") (nthcdr 2 base)))
+      (let* ((work-window (selected-window))
+             (base-window (window-in-direction 'left work-window)))
+        (set-window-start work-window (git-proofread--line-position 10))
+        (goto-char (git-proofread--line-position 11))
+        (run-hooks 'post-command-hook)
+        (should (= (git-proofread-test--start-line base-window) 2))
+        (with-current-buffer (window-buffer base-window)
+          (should (= (line-number-at-pos (window-point base-window) t) 2)))))))
 
 (ert-deftest git-proofread-test-session-navigation ()
   (git-proofread-test--with-session "1\n2\n3\n4\n5\n6\n" "1\nX\n3\n4\nY\n5\n"

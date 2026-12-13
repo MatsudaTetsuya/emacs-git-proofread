@@ -290,6 +290,11 @@ visible inside a hunk.")
       (git-proofread-hunk-base-count hunk)
     (git-proofread-hunk-work-count hunk)))
 
+(defun git-proofread--hunk-missing (hunk side)
+  "Return how many lines HUNK has fewer on SIDE than on the other side."
+  (max 0 (- (git-proofread--hunk-count hunk (git-proofread--other-side side))
+            (git-proofread--hunk-count hunk side))))
+
 (defun git-proofread--line-position (line)
   "Return the position of the start of LINE in the current buffer.
 LINE counts from 1 in the whole buffer, ignoring narrowing."
@@ -332,11 +337,9 @@ Where SIDE has fewer lines than the other side, add empty lines after
 them."
   (git-proofread--delete-overlays)
   (dolist (hunk hunks)
-    (let* ((start (git-proofread--hunk-start hunk side))
-           (count (git-proofread--hunk-count hunk side))
-           (missing (- (git-proofread--hunk-count
-                        hunk (if (eq side 'base) 'work 'base))
-                       count)))
+    (let ((start (git-proofread--hunk-start hunk side))
+          (count (git-proofread--hunk-count hunk side))
+          (missing (git-proofread--hunk-missing hunk side)))
       (unless (zerop count)
         (let ((overlay (make-overlay
                         (git-proofread--line-position start)
@@ -347,6 +350,78 @@ them."
       (when (> missing 0)
         (git-proofread--add-filler (+ start count) missing)))))
 
+;;;; Mapping lines between the sides
+
+;; The two sides are aligned row by row: a hunk takes as many rows on
+;; both sides as it has lines on its longer side, the fillers making up
+;; the rest.  Rows count from 0 at the top of the buffer.
+
+(defun git-proofread--filler-before (hunks side line)
+  "Return the number of filler rows shown before LINE on SIDE of HUNKS."
+  (let ((hunk (cl-find-if (lambda (hunk)
+                            (= (+ (git-proofread--hunk-start hunk side)
+                                  (git-proofread--hunk-count hunk side))
+                               line))
+                          hunks)))
+    (if hunk (git-proofread--hunk-missing hunk side) 0)))
+
+(defun git-proofread--line-row (hunks side line)
+  "Return the row of LINE on SIDE of HUNKS."
+  (+ (1- line)
+     (cl-loop for hunk in hunks
+              when (<= (+ (git-proofread--hunk-start hunk side)
+                          (git-proofread--hunk-count hunk side))
+                       line)
+              sum (git-proofread--hunk-missing hunk side))))
+
+(defun git-proofread--row-line (hunks side row)
+  "Return (LINE . SKIP) for ROW on SIDE of HUNKS.
+LINE is the first line at or after ROW, and SKIP is how many of the
+filler rows before LINE are above ROW."
+  (let ((offset 0)
+        (line nil))
+    (cl-dolist (hunk hunks)
+      (let ((after (+ (git-proofread--hunk-start hunk side)
+                      (git-proofread--hunk-count hunk side)))
+            (missing (git-proofread--hunk-missing hunk side)))
+        (unless (zerop missing)
+          (cond
+           ((< row (+ after -1 offset))
+            (setq line (+ row (- offset) 1))
+            (cl-return))
+           ((<= row (+ after -1 offset missing))
+            (setq line after)
+            (cl-return))
+           (t
+            (cl-incf offset missing))))))
+    (unless line
+      (setq line (+ row (- offset) 1)))
+    (cons line (- row (- (git-proofread--line-row hunks side line)
+                         (git-proofread--filler-before hunks side line))))))
+
+(defun git-proofread--clamp-line (hunks side line top height)
+  "Return the line on SIDE of HUNKS nearest to LINE shown from row TOP.
+A line is shown if its row is one of the HEIGHT rows from TOP."
+  (let ((bottom (+ top height -1)))
+    (cond
+     ((< (git-proofread--line-row hunks side line) top)
+      (car (git-proofread--row-line hunks side top)))
+     ((> (git-proofread--line-row hunks side line) bottom)
+      (let ((last (car (git-proofread--row-line hunks side bottom))))
+        (if (and (> (git-proofread--line-row hunks side last) bottom) (> last 1))
+            (1- last)
+          last)))
+     (t line))))
+
+(defun git-proofread--other-side (side)
+  "Return the side opposite to SIDE."
+  (if (eq side 'base) 'work 'base))
+
+(defun git-proofread--map-line (hunks side line)
+  "Return the line on the other side of HUNKS facing LINE on SIDE."
+  (car (git-proofread--row-line hunks (git-proofread--other-side side)
+                                (git-proofread--line-row hunks side line))))
+
 ;;;; Sessions
 
 (cl-defstruct git-proofread-session
@@ -354,9 +429,11 @@ them."
 WINDOW-CONFIG is the window configuration to restore when it ends.
 BASE-WINDOW and WORK-WINDOW are the windows it was shown in.
 TRUNCATE-LINES is (LOCAL . VALUE) of the working buffer's
-`truncate-lines' before it, LOCAL meaning it had a local value."
+`truncate-lines' before it, LOCAL meaning it had a local value.
+BASE-VIEW and WORK-VIEW are the views of the two windows, as returned
+by `git-proofread--window-view', when they were last kept in step."
   base-buffer work-buffer hunks window-config base-window work-window
-  truncate-lines)
+  truncate-lines base-view work-view)
 
 (defvar-local git-proofread--session nil
   "The `git-proofread-session' the current buffer belongs to.")
@@ -383,6 +460,27 @@ Turning it off in either buffer ends the comparison."
   "Return the session of the current buffer, or signal `user-error'."
   (or git-proofread--session
       (user-error "No git-proofread comparison in this buffer")))
+
+(defun git-proofread--side-buffer (session side)
+  "Return the buffer of SESSION on SIDE."
+  (if (eq side 'base)
+      (git-proofread-session-base-buffer session)
+    (git-proofread-session-work-buffer session)))
+
+(defun git-proofread--side-window (session side)
+  "Return the window of SESSION on SIDE."
+  (if (eq side 'base)
+      (git-proofread-session-base-window session)
+    (git-proofread-session-work-window session)))
+
+(defun git-proofread--windows-live-p (session)
+  "Return non-nil if the windows of SESSION still show its buffers."
+  (cl-every (lambda (side)
+              (let ((window (git-proofread--side-window session side)))
+                (and (window-live-p window)
+                     (eq (window-buffer window)
+                         (git-proofread--side-buffer session side)))))
+            '(base work)))
 
 (defun git-proofread--side (session)
   "Return the side of SESSION shown in the current buffer: `base' or `work'."
@@ -440,6 +538,8 @@ Turning it off in either buffer ends the comparison."
               (setq git-proofread--session session)
               (add-hook 'kill-buffer-hook #'git-proofread--abandon nil t)
               (add-hook 'change-major-mode-hook #'git-proofread--abandon nil t)
+              (add-hook 'post-command-hook #'git-proofread--post-command nil t)
+              (add-hook 'window-scroll-functions #'git-proofread--window-scrolled nil t)
               ;; A wrapped line takes more rows on one side only.
               (setq truncate-lines t)
               (git-proofread-mode 1)))
@@ -447,6 +547,7 @@ Turning it off in either buffer ends the comparison."
             (use-local-map (make-composed-keymap git-proofread-base-map
                                                  (current-local-map))))
           (git-proofread--highlight session)
+          (git-proofread--sync session 'work)
           (setq done t))
       (unless done
         (set-window-configuration window-config)
@@ -466,6 +567,8 @@ major mode."
             (setq git-proofread--session nil)
             (remove-hook 'kill-buffer-hook #'git-proofread--abandon t)
             (remove-hook 'change-major-mode-hook #'git-proofread--abandon t)
+            (remove-hook 'post-command-hook #'git-proofread--post-command t)
+            (remove-hook 'window-scroll-functions #'git-proofread--window-scrolled t)
             (git-proofread--delete-overlays)
             (when (eq buffer (git-proofread-session-work-buffer session))
               (pcase-let ((`(,local . ,value)
@@ -483,16 +586,118 @@ major mode."
 
 (defun git-proofread--windows-unchanged-p (session)
   "Return non-nil if SESSION's frame still has only the windows it made."
-  (let ((base-window (git-proofread-session-base-window session))
-        (work-window (git-proofread-session-work-window session)))
-    (and (window-live-p base-window)
-         (window-live-p work-window)
-         (eq (window-buffer base-window) (git-proofread-session-base-buffer session))
-         (eq (window-buffer work-window) (git-proofread-session-work-buffer session))
-         (eq (window-frame work-window)
-             (window-configuration-frame
-              (git-proofread-session-window-config session)))
-         (= (length (window-list (window-frame work-window) 'nomini)) 2))))
+  (let ((frame (window-frame (git-proofread-session-work-window session))))
+    (and (git-proofread--windows-live-p session)
+         (eq frame (window-configuration-frame
+                    (git-proofread-session-window-config session)))
+         (= (length (window-list frame 'nomini)) 2))))
+
+;;;; Keeping the windows in step
+
+(defun git-proofread--window-view (window)
+  "Return (START . VSCROLL) of WINDOW, VSCROLL in pixels."
+  (cons (window-start window) (window-vscroll window t)))
+
+(defun git-proofread--record-views (session)
+  "Record the current views of SESSION's windows."
+  (setf (git-proofread-session-base-view session)
+        (git-proofread--window-view (git-proofread-session-base-window session))
+        (git-proofread-session-work-view session)
+        (git-proofread--window-view (git-proofread-session-work-window session))))
+
+(defun git-proofread--top-row (session side)
+  "Return the row at the top of SESSION's window on SIDE."
+  (let* ((hunks (git-proofread-session-hunks session))
+         (window (git-proofread--side-window session side))
+         (line (with-current-buffer (window-buffer window)
+                 (line-number-at-pos (window-start window) t))))
+    (+ (- (git-proofread--line-row hunks side line)
+          (git-proofread--filler-before hunks side line))
+       (round (window-vscroll window t) (window-default-line-height window)))))
+
+(defun git-proofread--scroll-to-row (session side row)
+  "Scroll SESSION's window on SIDE so that ROW is at its top.
+Part of a filler can only be scrolled off on graphical displays.  The
+top moves down when a filler would otherwise fill the whole window."
+  (pcase-let* ((window (git-proofread--side-window session side))
+               (hunks (git-proofread-session-hunks session))
+               (`(,line . ,skip) (git-proofread--row-line hunks side row))
+               (filler (git-proofread--filler-before hunks side line))
+               (height (window-body-height window)))
+    ;; Redisplay scrolls a window by itself when no text of the buffer
+    ;; can be shown in it, which a filler as tall as it would cause.
+    (cond
+     ((display-graphic-p (window-frame window))
+      (setq skip (max skip (- filler height -1))))
+     ((and (>= filler height) (> line 1))
+      (setq line (1- line)
+            skip 0)))
+    (with-current-buffer (window-buffer window)
+      ;; A forced start would reset the vscroll in the next redisplay,
+      ;; and an unforced one is kept only while point is in view.
+      (set-window-start window (git-proofread--line-position line) t)
+      (set-window-vscroll window (* skip (window-default-line-height window)) t)
+      (let* ((line (line-number-at-pos (window-point window) t))
+             (shown (git-proofread--clamp-line
+                     hunks side line (git-proofread--top-row session side) height)))
+        (unless (= shown line)
+          (set-window-point window (git-proofread--line-position shown)))))))
+
+(defun git-proofread--sync-point (session side)
+  "Move the point of SESSION's window opposite SIDE to face point.
+If the facing line is out of view, point goes to the nearest line in
+view instead, as redisplay would otherwise scroll the window."
+  (let* ((hunks (git-proofread-session-hunks session))
+         (other (git-proofread--other-side side))
+         (window (git-proofread--side-window session other))
+         (column (current-column))
+         (line (git-proofread--clamp-line
+                hunks other
+                (git-proofread--map-line hunks side (line-number-at-pos nil t))
+                (git-proofread--top-row session other)
+                (window-body-height window))))
+    (with-current-buffer (git-proofread--side-buffer session other)
+      (set-window-point window (save-excursion
+                                 (goto-char (git-proofread--line-position line))
+                                 (move-to-column column)
+                                 (point))))))
+
+(defun git-proofread--sync (session &optional source)
+  "Keep the windows of SESSION in step with the one on SOURCE.
+Without SOURCE, it is the side whose window scrolled since the last
+call, the selected one if both did.  Point follows the selected
+window unless the other one scrolled."
+  (when (git-proofread--windows-live-p session)
+    (let* ((selected (cl-find (selected-window) '(base work)
+                              :key (lambda (side)
+                                     (git-proofread--side-window session side))))
+           (moved (cl-remove-if
+                   (lambda (side)
+                     (equal (git-proofread--window-view
+                             (git-proofread--side-window session side))
+                            (if (eq side 'base)
+                                (git-proofread-session-base-view session)
+                              (git-proofread-session-work-view session))))
+                   '(base work)))
+           (source (or source
+                       (if (memq selected moved) selected (car moved)))))
+      (when source
+        (git-proofread--scroll-to-row session (git-proofread--other-side source)
+                                      (git-proofread--top-row session source)))
+      (when (and selected (memq source (list nil selected)))
+        (with-current-buffer (git-proofread--side-buffer session selected)
+          (git-proofread--sync-point session selected)))
+      (git-proofread--record-views session))))
+
+(defun git-proofread--post-command ()
+  "Keep the windows in step after a command."
+  (when git-proofread--session
+    (git-proofread--sync git-proofread--session)))
+
+(defun git-proofread--window-scrolled (window _start)
+  "Keep the windows in step after redisplay scrolled WINDOW."
+  (when (and git-proofread--session (eq window (selected-window)))
+    (git-proofread--sync git-proofread--session)))
 
 ;;;; Commands
 
@@ -525,15 +730,14 @@ changed since."
   (interactive)
   (let ((session (git-proofread--current-session)))
     (git-proofread--compute session)
-    (git-proofread--highlight session)))
+    (git-proofread--highlight session)
+    (git-proofread--sync session (git-proofread--side session))))
 
 (defun git-proofread--goto-hunk (session hunk)
   "Move point to the start of HUNK in both buffers of SESSION.
 A buffer narrowed to exclude the hunk is widened."
   (dolist (side '(base work))
-    (let ((buffer (if (eq side 'base)
-                      (git-proofread-session-base-buffer session)
-                    (git-proofread-session-work-buffer session))))
+    (let ((buffer (git-proofread--side-buffer session side)))
       (with-current-buffer buffer
         (let ((position (git-proofread--line-position
                          (git-proofread--hunk-start hunk side))))
