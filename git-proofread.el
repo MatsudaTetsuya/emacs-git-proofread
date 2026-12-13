@@ -304,12 +304,29 @@ LINE counts from 1 in the whole buffer, ignoring narrowing."
       (forward-line (1- line))
       (point))))
 
-(defun git-proofread--hunk-region (hunk side)
-  "Return (START . END) of the lines of HUNK on SIDE in the current buffer."
-  (let ((start (git-proofread--hunk-start hunk side)))
-    (cons (git-proofread--line-position start)
-          (git-proofread--line-position
-           (+ start (git-proofread--hunk-count hunk side))))))
+(defun git-proofread--line-start-p (position)
+  "Return non-nil if POSITION is the start of a line in the current buffer.
+The end of a buffer without a final newline is not, although it is the
+position of the line past the last one."
+  (save-restriction
+    (widen)
+    (or (= position (point-min))
+        (eq (char-before position) ?\n))))
+
+(defun git-proofread--hunk-regions (hunks side)
+  "Return (START . END) of the lines of each of HUNKS on SIDE.
+The current buffer is that of SIDE and must not be narrowed."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((line 1))
+      (mapcar (lambda (hunk)
+                (forward-line (- (git-proofread--hunk-start hunk side) line))
+                (setq line (git-proofread--hunk-end hunk side))
+                (cons (point)
+                      (progn
+                        (forward-line (git-proofread--hunk-count hunk side))
+                        (point))))
+              hunks))))
 
 (defun git-proofread--hunk-at (hunks side line)
   "Return the hunk of HUNKS on LINE of SIDE, or nil if there is none.
@@ -326,44 +343,46 @@ A hunk without lines on SIDE is on the line its filler is shown before."
     (widen)
     (remove-overlays nil nil 'git-proofread t)))
 
-(defun git-proofread--add-filler (line rows)
-  "Show ROWS empty lines before LINE in the current buffer.
-LINE may be one past the last line."
-  (let* ((position (git-proofread--line-position line))
-         (filler (propertize (make-string rows ?\n)
-                             'face 'git-proofread-filler))
-         (overlay nil))
-    (if (save-restriction
-          (widen)
-          (save-excursion (goto-char position) (bolp)))
-        (setq overlay (make-overlay position position))
-      ;; Past the last line of a file without a final newline, POSITION
-      ;; is still on that line.  The overlay follows text added there so
-      ;; that it does not split the line, and the cursor is shown on the
-      ;; space, as it is not shown on a newline in the string.
-      (setq overlay (make-overlay position position nil t t))
-      (setq filler (concat (propertize " " 'cursor t) "\n" filler)))
+(defun git-proofread--add-face (start end face priority)
+  "Show the text from START to END in the current buffer with FACE.
+PRIORITY is the priority of the overlay doing so."
+  (let ((overlay (make-overlay start end)))
     (overlay-put overlay 'git-proofread t)
-    (overlay-put overlay 'before-string filler)))
+    (overlay-put overlay 'face face)
+    (overlay-put overlay 'priority priority)))
+
+(defun git-proofread--add-filler (position rows)
+  "Show ROWS empty lines before the line starting at POSITION."
+  (let* ((line-start (git-proofread--line-start-p position))
+         (filler (propertize (make-string rows ?\n) 'face 'git-proofread-filler))
+         ;; Where POSITION is not the start of a line, the overlay
+         ;; follows text added there so that it does not split the line,
+         ;; and the cursor is shown on the space, as it is not shown on
+         ;; a newline in the string.
+         (overlay (make-overlay position position nil
+                                (not line-start) (not line-start))))
+    (overlay-put overlay 'git-proofread t)
+    (overlay-put overlay 'before-string
+                 (if line-start
+                     filler
+                   (concat (propertize " " 'cursor t) "\n" filler)))))
 
 (defun git-proofread--highlight-side (hunks side face)
   "Highlight the lines of HUNKS on SIDE in the current buffer with FACE.
 Where SIDE has fewer lines than the other side, add empty lines after
-them."
+them.  Return the regions of HUNKS, as `git-proofread--hunk-regions'
+does.  The current buffer must not be narrowed."
   (git-proofread--delete-overlays)
-  (dolist (hunk hunks)
-    (let ((start (git-proofread--hunk-start hunk side))
-          (count (git-proofread--hunk-count hunk side))
-          (missing (git-proofread--hunk-missing hunk side)))
-      (unless (zerop count)
-        (let ((overlay (make-overlay
-                        (git-proofread--line-position start)
-                        (git-proofread--line-position (+ start count)))))
-          (overlay-put overlay 'git-proofread t)
-          (overlay-put overlay 'face face)
-          (overlay-put overlay 'priority git-proofread--hunk-priority)))
-      (when (> missing 0)
-        (git-proofread--add-filler (+ start count) missing)))))
+  (let ((regions (git-proofread--hunk-regions hunks side)))
+    (cl-loop for hunk in hunks
+             for (start . end) in regions
+             for missing = (git-proofread--hunk-missing hunk side)
+             do (unless (= start end)
+                  (git-proofread--add-face start end face
+                                           git-proofread--hunk-priority))
+                (when (> missing 0)
+                  (git-proofread--add-filler end missing)))
+    regions))
 
 ;;;; Refining the hunks
 
@@ -493,15 +512,6 @@ nil when `git-proofread--token-diff' gives nil."
                         ranges))))
     (when-let* ((ranges (git-proofread--token-diff a b)))
       (cons (chars a (car ranges)) (chars b (cdr ranges))))))
-
-(defun git-proofread--add-refinements (start ranges face)
-  "Highlight RANGES of characters from START in the current buffer with FACE.
-RANGES is a list of (FROM . TO) offsets from START, excluding TO."
-  (pcase-dolist (`(,from . ,to) ranges)
-    (let ((overlay (make-overlay (+ start from) (+ start to))))
-      (overlay-put overlay 'git-proofread t)
-      (overlay-put overlay 'face face)
-      (overlay-put overlay 'priority git-proofread--refine-priority))))
 
 ;;;; Mapping lines between the sides
 
@@ -657,6 +667,14 @@ Turning it off in either buffer ends the comparison."
       'base
     'work))
 
+(defmacro git-proofread--in-side (session side &rest body)
+  "Run BODY in the buffer of SESSION on SIDE, ignoring its narrowing."
+  (declare (indent 2) (debug t))
+  `(with-current-buffer (git-proofread--side-buffer ,session ,side)
+     (save-restriction
+       (widen)
+       ,@body)))
+
 (defun git-proofread--compute (session)
   "Compute the hunks of SESSION from the current buffer contents."
   (let ((work-buffer (git-proofread-session-work-buffer session)))
@@ -676,47 +694,48 @@ Turning it off in either buffer ends the comparison."
 (defun git-proofread--highlight (session)
   "Highlight the hunks of SESSION in both of its buffers."
   (let ((hunks (git-proofread-session-hunks session)))
-    (with-current-buffer (git-proofread-session-base-buffer session)
-      (git-proofread--highlight-side hunks 'base 'git-proofread-removed))
-    (with-current-buffer (git-proofread-session-work-buffer session)
-      (git-proofread--highlight-side hunks 'work 'git-proofread-added))
-    (git-proofread--refine session)))
+    (git-proofread--refine
+     session
+     (git-proofread--in-side session 'base
+       (git-proofread--highlight-side hunks 'base 'git-proofread-removed))
+     (git-proofread--in-side session 'work
+       (git-proofread--highlight-side hunks 'work 'git-proofread-added)))))
 
-(defun git-proofread--refine (session)
+(defun git-proofread--refine (session base-regions work-regions)
   "Highlight the changed tokens in the hunks of SESSION changing lines.
-The results for hunks whose text has not changed are reused."
+BASE-REGIONS and WORK-REGIONS are the regions of its hunks on each
+side, as returned by `git-proofread--hunk-regions'.  The results for
+hunks whose text has not changed are reused."
   (let ((old (git-proofread-session-refined session))
         (new (make-hash-table :test #'equal)))
-    (cl-flet ((in-side (side function &rest args)
-                (with-current-buffer (git-proofread--side-buffer session side)
-                  (save-restriction
-                    (widen)
-                    (apply function args)))))
-      (dolist (hunk (git-proofread-session-hunks session))
-        (unless (or (zerop (git-proofread-hunk-base-count hunk))
-                    (zerop (git-proofread-hunk-work-count hunk)))
-          (pcase-let*
-              ((`(,base-start . ,base-end)
-                (in-side 'base #'git-proofread--hunk-region hunk 'base))
-               (`(,work-start . ,work-end)
-                (in-side 'work #'git-proofread--hunk-region hunk 'work))
-               (key (cons (in-side 'base #'buffer-substring-no-properties
-                                   base-start base-end)
-                          (in-side 'work #'buffer-substring-no-properties
-                                   work-start work-end)))
-               (chars (or (gethash key new)
-                          (and old (gethash key old))
-                          (git-proofread--changed-chars
-                           (in-side 'base #'git-proofread--tokenize base-start base-end)
-                           (in-side 'work #'git-proofread--tokenize work-start work-end))
-                          ;; A hunk with too many tokens is kept as having
-                          ;; none changed, so that it is not tried again.
-                          '(nil))))
+    (cl-flet ((text (side region)
+                (git-proofread--in-side session side
+                  (buffer-substring-no-properties (car region) (cdr region))))
+              (tokens (side region)
+                (git-proofread--in-side session side
+                  (git-proofread--tokenize (car region) (cdr region))))
+              (show (side region ranges face)
+                (git-proofread--in-side session side
+                  (pcase-dolist (`(,from . ,to) ranges)
+                    (git-proofread--add-face
+                     (+ (car region) from) (+ (car region) to)
+                     face git-proofread--refine-priority)))))
+      (cl-loop
+       for base in base-regions
+       for work in work-regions
+       unless (or (= (car base) (cdr base)) (= (car work) (cdr work)))
+       do (let* ((key (cons (text 'base base) (text 'work work)))
+                 (chars (or (gethash key new)
+                            (and old (gethash key old))
+                            (git-proofread--changed-chars (tokens 'base base)
+                                                          (tokens 'work work))
+                            ;; A hunk with too many tokens is kept as
+                            ;; having none changed, so that it is not
+                            ;; tried again.
+                            '(nil))))
             (puthash key chars new)
-            (in-side 'base #'git-proofread--add-refinements
-                     base-start (car chars) 'git-proofread-refine-removed)
-            (in-side 'work #'git-proofread--add-refinements
-                     work-start (cdr chars) 'git-proofread-refine-added)))))
+            (show 'base base (car chars) 'git-proofread-refine-removed)
+            (show 'work work (cdr chars) 'git-proofread-refine-added))))
     (setf (git-proofread-session-refined session) new)))
 
 (defun git-proofread--show (session)
@@ -853,11 +872,7 @@ top moves down when a filler would otherwise fill the whole window."
       ;; Past the last line of a file without a final newline, LINE
       ;; starts on that line.  Its row comes before the filler and holds
       ;; the only positions left to show, so it is not scrolled off.
-      (unless (save-restriction
-                (widen)
-                (save-excursion
-                  (goto-char (git-proofread--line-position line))
-                  (bolp)))
+      (unless (git-proofread--line-start-p (git-proofread--line-position line))
         (setq line (1- line)
               skip 0
               filler 0))
@@ -1052,32 +1067,28 @@ A buffer narrowed to exclude the hunk is widened."
 (defun git-proofread-revert-hunk ()
   "Replace the hunk at point in the working file with the base version."
   (interactive)
-  (let* ((session (git-proofread--current-session))
-         (base-buffer (git-proofread-session-base-buffer session))
-         (work-buffer (git-proofread-session-work-buffer session)))
+  (let ((session (git-proofread--current-session)))
     ;; Line numbers of hunks computed before an edit would replace
     ;; lines unrelated to the hunk at point.
     (unless (= (git-proofread-session-hunks-tick session)
-               (buffer-chars-modified-tick work-buffer))
+               (buffer-chars-modified-tick
+                (git-proofread-session-work-buffer session)))
       (git-proofread--update session))
     (let* ((hunk (or (git-proofread--hunk-at (git-proofread-session-hunks session)
                                              (git-proofread--side session)
                                              (line-number-at-pos nil t))
                      (user-error "No hunk at point")))
-           (text (with-current-buffer base-buffer
-                   (save-restriction
-                     (widen)
-                     (pcase-let ((`(,start . ,end)
-                                  (git-proofread--hunk-region hunk 'base)))
-                       (buffer-substring-no-properties start end))))))
-      (with-current-buffer work-buffer
-        (save-restriction
-          (widen)
-          (pcase-let ((`(,start . ,end) (git-proofread--hunk-region hunk 'work)))
-            (save-excursion
-              (goto-char start)
-              (delete-region start end)
-              (insert text))))))
+           (text (git-proofread--in-side session 'base
+                   (pcase-let ((`((,start . ,end))
+                                (git-proofread--hunk-regions (list hunk) 'base)))
+                     (buffer-substring-no-properties start end)))))
+      (git-proofread--in-side session 'work
+        (pcase-let ((`((,start . ,end))
+                     (git-proofread--hunk-regions (list hunk) 'work)))
+          (save-excursion
+            (goto-char start)
+            (delete-region start end)
+            (insert text)))))
     (git-proofread--update session)
     (git-proofread--sync session (git-proofread--side session))))
 
