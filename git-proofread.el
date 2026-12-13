@@ -284,6 +284,11 @@ current line.")
       (git-proofread-hunk-base-count hunk)
     (git-proofread-hunk-work-count hunk)))
 
+(defun git-proofread--hunk-end (hunk side)
+  "Return the line after the lines of HUNK on SIDE."
+  (+ (git-proofread--hunk-start hunk side)
+     (git-proofread--hunk-count hunk side)))
+
 (defun git-proofread--hunk-missing (hunk side)
   "Return how many lines HUNK has fewer on SIDE than on the other side."
   (max 0 (- (git-proofread--hunk-count hunk (git-proofread--other-side side))
@@ -310,11 +315,9 @@ LINE counts from 1 in the whole buffer, ignoring narrowing."
   "Return the hunk of HUNKS on LINE of SIDE, or nil if there is none.
 A hunk without lines on SIDE is on the line its filler is shown before."
   (cl-find-if (lambda (hunk)
-                (let ((start (git-proofread--hunk-start hunk side))
-                      (count (git-proofread--hunk-count hunk side)))
-                  (if (zerop count)
-                      (= line start)
-                    (and (<= start line) (< line (+ start count))))))
+                (let ((start (git-proofread--hunk-start hunk side)))
+                  (<= start line
+                      (max start (1- (git-proofread--hunk-end hunk side))))))
               hunks))
 
 (defun git-proofread--delete-overlays ()
@@ -508,55 +511,42 @@ RANGES is a list of (FROM . TO) offsets from START, excluding TO."
 
 (defun git-proofread--filler-before (hunks side line)
   "Return the number of filler rows shown before LINE on SIDE of HUNKS."
-  (let ((hunk (cl-find-if (lambda (hunk)
-                            (= (+ (git-proofread--hunk-start hunk side)
-                                  (git-proofread--hunk-count hunk side))
-                               line))
-                          hunks)))
+  (let ((hunk (cl-find line hunks
+                       :key (lambda (hunk)
+                              (git-proofread--hunk-end hunk side)))))
     (if hunk (git-proofread--hunk-missing hunk side) 0)))
 
 (defun git-proofread--line-row (hunks side line)
   "Return the row of LINE on SIDE of HUNKS."
   (+ (1- line)
      (cl-loop for hunk in hunks
-              when (<= (+ (git-proofread--hunk-start hunk side)
-                          (git-proofread--hunk-count hunk side))
-                       line)
+              when (<= (git-proofread--hunk-end hunk side) line)
               sum (git-proofread--hunk-missing hunk side))))
 
 (defun git-proofread--row-line (hunks side row)
   "Return (LINE . SKIP) for ROW on SIDE of HUNKS.
 LINE is the first line at or after ROW, and SKIP is how many of the
 filler rows before LINE are above ROW."
-  (let ((offset 0)
-        (line nil))
-    (cl-dolist (hunk hunks)
-      (let ((after (+ (git-proofread--hunk-start hunk side)
-                      (git-proofread--hunk-count hunk side)))
-            (missing (git-proofread--hunk-missing hunk side)))
-        (unless (zerop missing)
-          (cond
-           ((< row (+ after -1 offset))
-            (setq line (+ row (- offset) 1))
-            (cl-return))
-           ((<= row (+ after -1 offset missing))
-            (setq line after)
-            (cl-return))
-           (t
-            (cl-incf offset missing))))))
-    (unless line
-      (setq line (+ row (- offset) 1)))
-    (cons line (- row (- (git-proofread--line-row hunks side line)
-                         (git-proofread--filler-before hunks side line))))))
+  (cl-loop with fillers = 0
+           for hunk in hunks
+           for end = (git-proofread--hunk-end hunk side)
+           for missing = (git-proofread--hunk-missing hunk side)
+           for filler-row = (+ end -1 fillers)
+           until (< row filler-row)
+           when (<= row (+ filler-row missing))
+           return (cons end (- row filler-row))
+           do (cl-incf fillers missing)
+           finally return (cons (- row fillers -1) 0)))
 
 (defun git-proofread--clamp-line (hunks side line top height)
   "Return the line on SIDE of HUNKS nearest to LINE shown from row TOP.
 A line is shown if its row is one of the HEIGHT rows from TOP."
-  (let ((bottom (+ top height -1)))
+  (let ((row (git-proofread--line-row hunks side line))
+        (bottom (+ top height -1)))
     (cond
-     ((< (git-proofread--line-row hunks side line) top)
+     ((< row top)
       (car (git-proofread--row-line hunks side top)))
-     ((> (git-proofread--line-row hunks side line) bottom)
+     ((> row bottom)
       (let ((last (car (git-proofread--row-line hunks side bottom))))
         (if (and (> (git-proofread--line-row hunks side last) bottom) (> last 1))
             (1- last)
