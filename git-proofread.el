@@ -432,27 +432,33 @@ the tokens a common subsequence."
                 (aset changed i nil)
                 (aset changed end t)
                 (cl-incf i))
-            (setq i end)))))
-    changed))
+            (setq i end)))))))
 
-(defun git-proofread--ranges (flags)
-  "Return the indices of the non-nil elements of FLAGS, a vector, as ranges.
-Each range is (FROM . TO) for the consecutive indices from FROM to TO,
-excluding TO."
-  (let ((ranges nil))
-    (dotimes (i (length flags))
-      (when (aref flags i)
-        (if (and ranges (= (cdar ranges) i))
-            (setcdr (car ranges) (1+ i))
-          (push (cons i (1+ i)) ranges))))
+(defun git-proofread--char-ranges (tokens changed)
+  "Return the characters of the changed TOKENS as ranges.
+CHANGED is a vector of flags, non-nil for each changed token of
+TOKENS; it is modified by `git-proofread--slide' first.  Each range is
+\(FROM . TO) for the characters of consecutive changed tokens, as
+offsets from the start of the first token, excluding TO."
+  (git-proofread--slide tokens changed)
+  (let ((ranges nil)
+        (from 0))
+    (dotimes (i (length tokens))
+      (let ((to (+ from (length (aref tokens i)))))
+        (when (aref changed i)
+          (if (eql (cdar ranges) from)
+              (setcdr (car ranges) to)
+            (push (cons from to) ranges)))
+        (setq from to)))
     (nreverse ranges)))
 
-(defun git-proofread--token-diff (a b)
-  "Return the tokens of A and B that are not in a longest common subsequence.
-A and B are vectors of strings.  The value is (A-RANGES . B-RANGES),
-ranges of indices as returned by `git-proofread--ranges'.  It is nil
-when either side has more tokens than `git-proofread-refine-max-tokens'
-between the tokens shared at the start and the end."
+(defun git-proofread--changed-chars (a b)
+  "Return the characters of A and B not in a longest common subsequence.
+A and B are vectors of tokens as returned by `git-proofread--tokenize'.
+The value is (A-RANGES . B-RANGES), ranges of characters as returned by
+`git-proofread--char-ranges'.  It is nil when either side has more
+tokens than `git-proofread-refine-max-tokens' between the tokens shared
+at the start and the end."
   (let* ((prefix (or (cl-mismatch a b :test #'equal) (length a)))
          (a-end (length a))
          (b-end (length b)))
@@ -494,24 +500,8 @@ between the tokens shared at the start and the end."
                (t
                 (aset b-changed (+ prefix j) t)
                 (cl-incf j)))))
-          (cons (git-proofread--ranges (git-proofread--slide a a-changed))
-                (git-proofread--ranges (git-proofread--slide b b-changed))))))))
-
-(defun git-proofread--changed-chars (a b)
-  "Return the characters of the tokens of A and B not in their common part.
-A and B are vectors of tokens as returned by `git-proofread--tokenize'.
-The value is (A-RANGES . B-RANGES), each a list of (FROM . TO) offsets
-of characters from the start of the first token, excluding TO.  It is
-nil when `git-proofread--token-diff' gives nil."
-  (cl-flet ((chars (tokens ranges)
-              (let ((offsets (make-vector (1+ (length tokens)) 0)))
-                (dotimes (i (length tokens))
-                  (aset offsets (1+ i) (+ (aref offsets i) (length (aref tokens i)))))
-                (mapcar (lambda (range)
-                          (cons (aref offsets (car range)) (aref offsets (cdr range))))
-                        ranges))))
-    (when-let* ((ranges (git-proofread--token-diff a b)))
-      (cons (chars a (car ranges)) (chars b (cdr ranges))))))
+          (cons (git-proofread--char-ranges a a-changed)
+                (git-proofread--char-ranges b b-changed)))))))
 
 ;;;; Mapping lines between the sides
 
