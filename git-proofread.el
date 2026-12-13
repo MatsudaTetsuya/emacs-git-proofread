@@ -211,10 +211,8 @@ is returned instead."
 Both sides are written alike so that differences in coding systems,
 such as CRLF line ends, do not show up as changes."
   (with-current-buffer buffer
-    (save-restriction
-      (widen)
-      (let ((coding-system-for-write 'utf-8-unix))
-        (write-region nil nil file nil 'silent)))))
+    (let ((coding-system-for-write 'utf-8-unix))
+      (write-region nil nil file nil 'silent))))
 
 (defun git-proofread--diff-buffers (base-buffer work-buffer)
   "Return the list of `git-proofread-hunk' from BASE-BUFFER to WORK-BUFFER."
