@@ -424,18 +424,27 @@ A line is shown if its row is one of the HEIGHT rows from TOP."
 
 ;;;; Sessions
 
+(defconst git-proofread--buffer-settings
+  '(;; A wrapped line takes more rows on one side only.
+    (truncate-lines . t)
+    ;; A margin makes redisplay scroll the other window by itself when
+    ;; its point is kept at an edge.
+    (scroll-margin . 0))
+  "Variables set in both buffers during a comparison, with their values.")
+
 (cl-defstruct git-proofread-session
   "The state shared by the two buffers of a comparison.
 WINDOW-CONFIG is the window configuration to restore when it ends.
 BASE-WINDOW and WORK-WINDOW are the windows it was shown in.
-TRUNCATE-LINES is (LOCAL . VALUE) of the working buffer's
-`truncate-lines' before it, LOCAL meaning it had a local value.
+SAVED-SETTINGS has (VARIABLE LOCAL . VALUE) for each variable of
+`git-proofread--buffer-settings' in the working buffer before it,
+LOCAL meaning it had a local value.
 BASE-VIEW and WORK-VIEW are the views of the two windows, as returned
 by `git-proofread--window-view', when they were last kept in step.
 FACING is (SIDE POINT . LINE): the other window's point was last put
 on LINE, unless out of view, for POINT on SIDE."
   base-buffer work-buffer hunks window-config base-window work-window
-  truncate-lines base-view work-view facing)
+  saved-settings base-view work-view facing)
 
 (defvar-local git-proofread--session nil
   "The `git-proofread-session' the current buffer belongs to.")
@@ -529,10 +538,14 @@ Turning it off in either buffer ends the comparison."
         (let ((session (make-git-proofread-session
                         :base-buffer base-buffer :work-buffer work-buffer
                         :window-config window-config
-                        :truncate-lines
+                        :saved-settings
                         (with-current-buffer work-buffer
-                          (cons (local-variable-p 'truncate-lines)
-                                truncate-lines)))))
+                          (mapcar (lambda (setting)
+                                    (let ((variable (car setting)))
+                                      (cons variable
+                                            (cons (local-variable-p variable)
+                                                  (symbol-value variable)))))
+                                  git-proofread--buffer-settings)))))
           (git-proofread--compute session)
           (git-proofread--show session)
           (dolist (buffer (list base-buffer work-buffer))
@@ -542,8 +555,8 @@ Turning it off in either buffer ends the comparison."
               (add-hook 'change-major-mode-hook #'git-proofread--abandon nil t)
               (add-hook 'post-command-hook #'git-proofread--post-command nil t)
               (add-hook 'window-scroll-functions #'git-proofread--window-scrolled nil t)
-              ;; A wrapped line takes more rows on one side only.
-              (setq truncate-lines t)
+              (pcase-dolist (`(,variable . ,value) git-proofread--buffer-settings)
+                (set (make-local-variable variable) value))
               (git-proofread-mode 1)))
           (with-current-buffer base-buffer
             (use-local-map (make-composed-keymap git-proofread-base-map
@@ -573,11 +586,11 @@ major mode."
             (remove-hook 'window-scroll-functions #'git-proofread--window-scrolled t)
             (git-proofread--delete-overlays)
             (when (eq buffer (git-proofread-session-work-buffer session))
-              (pcase-let ((`(,local . ,value)
-                           (git-proofread-session-truncate-lines session)))
+              (pcase-dolist (`(,variable ,local . ,value)
+                             (git-proofread-session-saved-settings session))
                 (if local
-                    (setq truncate-lines value)
-                  (kill-local-variable 'truncate-lines))))
+                    (set variable value)
+                  (kill-local-variable variable))))
             (git-proofread-mode -1)))))
     (when (buffer-live-p base-buffer)
       (if (eq base-buffer busy)
