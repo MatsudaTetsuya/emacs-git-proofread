@@ -431,9 +431,11 @@ BASE-WINDOW and WORK-WINDOW are the windows it was shown in.
 TRUNCATE-LINES is (LOCAL . VALUE) of the working buffer's
 `truncate-lines' before it, LOCAL meaning it had a local value.
 BASE-VIEW and WORK-VIEW are the views of the two windows, as returned
-by `git-proofread--window-view', when they were last kept in step."
+by `git-proofread--window-view', when they were last kept in step.
+FACING is (SIDE POINT . LINE): the other window's point was last put
+on LINE, unless out of view, for POINT on SIDE."
   base-buffer work-buffer hunks window-config base-window work-window
-  truncate-lines base-view work-view)
+  truncate-lines base-view work-view facing)
 
 (defvar-local git-proofread--session nil
   "The `git-proofread-session' the current buffer belongs to.")
@@ -651,11 +653,17 @@ view instead, as redisplay would otherwise scroll the window."
          (other (git-proofread--other-side side))
          (window (git-proofread--side-window session other))
          (column (current-column))
+         (facing (git-proofread-session-facing session))
+         ;; Kept while point stays, so that it is not mapped again after
+         ;; `git-proofread--goto-hunk' put it on the start of a hunk.
+         (wanted (if (equal (list side (point)) (take 2 facing))
+                     (cddr facing)
+                   (git-proofread--map-line hunks side (line-number-at-pos nil t))))
          (line (git-proofread--clamp-line
-                hunks other
-                (git-proofread--map-line hunks side (line-number-at-pos nil t))
+                hunks other wanted
                 (git-proofread--top-row session other)
                 (window-body-height window))))
+    (setf (git-proofread-session-facing session) (cons side (cons (point) wanted)))
     (with-current-buffer (git-proofread--side-buffer session other)
       (set-window-point window (save-excursion
                                  (goto-char (git-proofread--line-position line))
@@ -736,6 +744,12 @@ changed since."
 (defun git-proofread--goto-hunk (session hunk)
   "Move point to the start of HUNK in both buffers of SESSION.
 A buffer narrowed to exclude the hunk is widened."
+  (let ((side (git-proofread--side session)))
+    (setf (git-proofread-session-facing session)
+          (cons side (cons (git-proofread--line-position
+                            (git-proofread--hunk-start hunk side))
+                           (git-proofread--hunk-start
+                            hunk (git-proofread--other-side side))))))
   (dolist (side '(base work))
     (let ((buffer (git-proofread--side-buffer session side)))
       (with-current-buffer buffer
