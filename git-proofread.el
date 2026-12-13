@@ -696,7 +696,9 @@ Turning it off in either buffer ends the comparison."
           (git-proofread--diff-buffers
            (git-proofread-session-base-buffer session) work-buffer)
           (git-proofread-session-hunks-tick session)
-          (buffer-chars-modified-tick work-buffer))))
+          (buffer-chars-modified-tick work-buffer)
+          ;; The line it keeps is of the old hunks.
+          (git-proofread-session-facing session) nil)))
 
 (defun git-proofread--update (session)
   "Compute and highlight the hunks of SESSION again."
