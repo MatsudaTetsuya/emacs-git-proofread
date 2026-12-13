@@ -983,52 +983,45 @@ changed since."
   (interactive)
   (git-proofread--update (git-proofread--current-session)))
 
-(defun git-proofread--goto-hunk (session hunk)
-  "Move point to the start of HUNK in both buffers of SESSION.
-A buffer narrowed to exclude the hunk is widened."
-  (let ((side (git-proofread--side session)))
+(defun git-proofread--goto-hunk (next)
+  "Move point in both buffers to the start of a hunk near point.
+It is the first hunk starting after the line of point if NEXT is
+non-nil, and the last one starting before it otherwise.  A buffer
+narrowed to exclude the hunk is widened."
+  (let* ((session (git-proofread--current-session))
+         (side (git-proofread--side session))
+         (line (line-number-at-pos nil t))
+         (hunk (or (cl-find-if (lambda (hunk)
+                                 (funcall (if next #'> #'<)
+                                          (git-proofread--hunk-start hunk side)
+                                          line))
+                               (git-proofread-session-hunks session)
+                               :from-end (not next))
+                   (user-error "No %s hunk" (if next "next" "previous")))))
+    (dolist (each '(base work))
+      (let ((buffer (git-proofread--side-buffer session each)))
+        (with-current-buffer buffer
+          (let ((position (git-proofread--line-position
+                           (git-proofread--hunk-start hunk each))))
+            (unless (<= (point-min) position (point-max))
+              (widen))
+            (goto-char position))
+          (dolist (window (get-buffer-window-list buffer nil t))
+            (set-window-point window (point))))))
     (setf (git-proofread-session-facing session)
-          (cons (cons side (git-proofread--line-position
-                            (git-proofread--hunk-start hunk side)))
+          (cons (cons side (point))
                 (git-proofread--hunk-start
-                 hunk (git-proofread--other-side side)))))
-  (dolist (side '(base work))
-    (let ((buffer (git-proofread--side-buffer session side)))
-      (with-current-buffer buffer
-        (let ((position (git-proofread--line-position
-                         (git-proofread--hunk-start hunk side))))
-          (unless (<= (point-min) position (point-max))
-            (widen))
-          (goto-char position))
-        (dolist (window (get-buffer-window-list buffer nil t))
-          (set-window-point window (point)))))))
+                 hunk (git-proofread--other-side side))))))
 
 (defun git-proofread-next-hunk ()
   "Move to the next hunk in both buffers."
   (interactive)
-  (let* ((session (git-proofread--current-session))
-         (side (git-proofread--side session))
-         (line (line-number-at-pos nil t))
-         (hunk (cl-find-if (lambda (hunk)
-                             (> (git-proofread--hunk-start hunk side) line))
-                           (git-proofread-session-hunks session))))
-    (unless hunk
-      (user-error "No next hunk"))
-    (git-proofread--goto-hunk session hunk)))
+  (git-proofread--goto-hunk t))
 
 (defun git-proofread-previous-hunk ()
   "Move to the start of the current or previous hunk in both buffers."
   (interactive)
-  (let* ((session (git-proofread--current-session))
-         (side (git-proofread--side session))
-         (line (line-number-at-pos nil t))
-         (hunk (cl-find-if (lambda (hunk)
-                             (< (git-proofread--hunk-start hunk side) line))
-                           (git-proofread-session-hunks session)
-                           :from-end t)))
-    (unless hunk
-      (user-error "No previous hunk"))
-    (git-proofread--goto-hunk session hunk)))
+  (git-proofread--goto-hunk nil))
 
 (defun git-proofread-revert-hunk ()
   "Replace the hunk at point in the working file with the base version."
