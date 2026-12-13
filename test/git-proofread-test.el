@@ -594,7 +594,13 @@ FACES defaults to the faces of hunks."
         (insert ";")
         (git-proofread-refresh)
         (should (= computed 1))
-        (should (equal (git-proofread-test--refined) '(";" "b" "却" "る")))))))
+        (should (equal (git-proofread-test--refined) '(";" "b" "却" "る")))
+        (let ((git-proofread-refine-max-tokens 0))
+          (insert ";")
+          (git-proofread-refresh)
+          (git-proofread-refresh)
+          (should (= computed 2))
+          (should-not (git-proofread-test--refined)))))))
 
 (defun git-proofread-test--line (buffer)
   "Return the line of the point of BUFFER's window."

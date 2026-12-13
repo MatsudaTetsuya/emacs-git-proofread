@@ -699,7 +699,10 @@ The results for hunks whose text has not changed are reused."
                           (and old (gethash key old))
                           (git-proofread--changed-chars
                            (in-side 'base #'git-proofread--tokenize base-start base-end)
-                           (in-side 'work #'git-proofread--tokenize work-start work-end)))))
+                           (in-side 'work #'git-proofread--tokenize work-start work-end))
+                          ;; A hunk with too many tokens is kept as having
+                          ;; none changed, so that it is not tried again.
+                          '(nil))))
             (puthash key chars new)
             (in-side 'base #'git-proofread--add-refinements
                      base-start (car chars) 'git-proofread-refine-removed)
