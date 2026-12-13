@@ -658,8 +658,8 @@ Turning it off in either buffer ends the comparison."
        (widen)
        ,@body)))
 
-(defun git-proofread--compute (session)
-  "Compute the hunks of SESSION from the current buffer contents."
+(defun git-proofread--update (session)
+  "Compute the hunks of SESSION from its buffers and show them."
   (let ((work-buffer (git-proofread-session-work-buffer session)))
     (setf (git-proofread-session-hunks session)
           (git-proofread--diff-buffers
@@ -667,12 +667,16 @@ Turning it off in either buffer ends the comparison."
           (git-proofread-session-hunks-tick session)
           (buffer-chars-modified-tick work-buffer)
           ;; The line it keeps is of the old hunks.
-          (git-proofread-session-facing session) nil)))
+          (git-proofread-session-facing session) nil))
+  (git-proofread--highlight session)
+  (git-proofread--sync session t))
 
-(defun git-proofread--update (session)
-  "Compute and highlight the hunks of SESSION again."
-  (git-proofread--compute session)
-  (git-proofread--highlight session))
+(defun git-proofread--update-if-stale (session)
+  "Update the hunks of SESSION if its working buffer changed since."
+  (unless (= (git-proofread-session-hunks-tick session)
+             (buffer-chars-modified-tick
+              (git-proofread-session-work-buffer session)))
+    (git-proofread--update session)))
 
 (defun git-proofread--highlight (session)
   "Highlight the hunks of SESSION in both of its buffers."
@@ -738,14 +742,14 @@ hunks whose text has not changed are reused."
 
 (defun git-proofread--start (work-buffer rev)
   "Compare WORK-BUFFER with its file at REV side by side."
-  (let ((base-buffer (git-proofread--make-base-buffer work-buffer rev))
-        (window-config (current-window-configuration))
-        (done nil))
+  (let* ((base-buffer (git-proofread--make-base-buffer work-buffer rev))
+         (window-config (current-window-configuration))
+         (session (make-git-proofread-session
+                   :base-buffer base-buffer :work-buffer work-buffer
+                   :window-config window-config))
+         (done nil))
     (unwind-protect
-        (let ((session (make-git-proofread-session
-                        :base-buffer base-buffer :work-buffer work-buffer
-                        :window-config window-config)))
-          (git-proofread--compute session)
+        (progn
           (git-proofread--show session)
           (dolist (buffer (list base-buffer work-buffer))
             (with-current-buffer buffer
@@ -767,12 +771,11 @@ hunks whose text has not changed are reused."
           (with-current-buffer base-buffer
             (use-local-map (make-composed-keymap git-proofread-command-map
                                                  (current-local-map))))
-          (git-proofread--highlight session)
-          (git-proofread--sync session 'work)
+          (git-proofread--update session)
           (setq done t))
       (unless done
-        (set-window-configuration window-config)
-        (kill-buffer base-buffer)))))
+        (git-proofread--teardown session)
+        (set-window-configuration window-config)))))
 
 (defun git-proofread--teardown (session &optional busy)
   "End SESSION, removing its overlays and killing its base buffer.
@@ -892,11 +895,13 @@ view instead, as redisplay would otherwise scroll the window."
                                  (move-to-column column)
                                  (point))))))
 
-(defun git-proofread--sync (session &optional source)
-  "Keep the windows of SESSION in step with the one on SOURCE.
-Without SOURCE, it is the side whose window scrolled since the last
-call, the selected one if both did.  Point follows the selected
-window unless the other one scrolled."
+(defun git-proofread--sync (session &optional realign)
+  "Keep the windows of SESSION in step.
+The window that scrolled since the last call is followed by the other
+one, the selected one if both did.  With REALIGN, as after the hunks
+changed, the selected window is followed even if it did not scroll, or
+the working one if neither is selected.  Point follows the selected
+window unless the other one is the one followed."
   (when (git-proofread--windows-live-p session)
     (let* ((selected (cl-find (selected-window) '(base work)
                               :key (lambda (side)
@@ -905,8 +910,9 @@ window unless the other one scrolled."
                                  (git-proofread--views session)
                                  (git-proofread-session-views session)
                                  :test #'equal)))
-           (source (or source
-                       (if (memq selected moved) selected (car moved)))))
+           (source (cond (realign (or selected 'work))
+                         ((memq selected moved) selected)
+                         (t (car moved)))))
       (when source
         (git-proofread--scroll-to-row session (git-proofread--other-side source)
                                       (git-proofread--top-row session source)))
@@ -941,18 +947,10 @@ window unless the other one scrolled."
 (defun git-proofread--auto-update (session)
   "Update the hunks of SESSION if the working buffer changed since."
   (setf (git-proofread-session-timer session) nil)
-  (unless (= (git-proofread-session-hunks-tick session)
-             (buffer-chars-modified-tick
-              (git-proofread-session-work-buffer session)))
-    ;; Timers do not save the match data, and the command being typed,
-    ;; such as `query-replace', may still use it.
-    (save-match-data
-      (git-proofread--update session)
-      (git-proofread--sync session
-                           (if (eq (selected-window)
-                                   (git-proofread-session-base-window session))
-                               'base
-                             'work)))))
+  ;; Timers do not save the match data, and the command being typed,
+  ;; such as `query-replace', may still use it.
+  (save-match-data
+    (git-proofread--update-if-stale session)))
 
 ;;;; Commands
 
@@ -983,9 +981,7 @@ changed since."
 (defun git-proofread-refresh ()
   "Compute the hunks again from the current buffer contents."
   (interactive)
-  (let ((session (git-proofread--current-session)))
-    (git-proofread--update session)
-    (git-proofread--sync session (git-proofread--side session))))
+  (git-proofread--update (git-proofread--current-session)))
 
 (defun git-proofread--goto-hunk (session hunk)
   "Move point to the start of HUNK in both buffers of SESSION.
@@ -1040,10 +1036,7 @@ A buffer narrowed to exclude the hunk is widened."
   (let ((session (git-proofread--current-session)))
     ;; Line numbers of hunks computed before an edit would replace
     ;; lines unrelated to the hunk at point.
-    (unless (= (git-proofread-session-hunks-tick session)
-               (buffer-chars-modified-tick
-                (git-proofread-session-work-buffer session)))
-      (git-proofread--update session))
+    (git-proofread--update-if-stale session)
     (let* ((hunk (or (git-proofread--hunk-at (git-proofread-session-hunks session)
                                              (git-proofread--side session)
                                              (line-number-at-pos nil t))
@@ -1059,8 +1052,7 @@ A buffer narrowed to exclude the hunk is widened."
             (goto-char start)
             (delete-region start end)
             (insert text)))))
-    (git-proofread--update session)
-    (git-proofread--sync session (git-proofread--side session))))
+    (git-proofread--update session)))
 
 (provide 'git-proofread)
 ;;; git-proofread.el ends here
