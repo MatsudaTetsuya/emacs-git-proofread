@@ -101,28 +101,7 @@ DIRECTORY need not exist yet, as for a new file in a new directory."
   (let ((default-directory (locate-dominating-file directory #'file-directory-p)))
     (file-name-as-directory (git-proofread--git "rev-parse" "--show-toplevel"))))
 
-(defun git-proofread--relative-path (file root)
-  "Return the path of FILE relative to the repository ROOT.
-Symbolic links are resolved: a buffer visiting a link shows the content
-of its target, so the target is what has to be compared."
-  (let ((path (file-relative-name (file-truename file) (file-truename root))))
-    (when (or (string-prefix-p "../" path)
-              ;; Returned for a file on another drive on MS-Windows.
-              (file-name-absolute-p path))
-      (user-error "%s is outside the repository %s" file root))
-    path))
-
 ;;;; Reading the base version
-
-(defun git-proofread--verify-revision (rev)
-  "Signal `user-error' unless REV names a commit."
-  (when (or (string-empty-p rev) (string-prefix-p "-" rev))
-    (user-error "Invalid revision: %S" rev))
-  (unless (eql 0 (car (with-temp-buffer
-                        (git-proofread--call-git
-                         (list "rev-parse" "--verify" "--quiet"
-                               (concat rev "^{commit}"))))))
-    (user-error "Unknown revision: %s" rev)))
 
 (defun git-proofread--file-in-revision-p (rev path)
   "Return non-nil if PATH is a regular file in REV.
@@ -160,13 +139,13 @@ end-of-line conversion.  Run git in the repository root."
 (defun git-proofread--make-base-buffer (work-buffer rev)
   "Return a new read-only buffer holding WORK-BUFFER's file at REV.
 If the file does not exist in REV, the buffer is empty."
-  (let* ((file (git-proofread--local-file work-buffer))
-         (root (git-proofread--repository-root
-                (file-name-directory (file-truename file))))
-         (path (git-proofread--relative-path file root))
+  (let* (;; A buffer visiting a symbolic link shows the content of its
+         ;; target, so the target is what has to be compared.
+         (file (file-truename (git-proofread--local-file work-buffer)))
+         (root (git-proofread--repository-root (file-name-directory file)))
+         (path (file-relative-name file (file-truename root)))
          (default-directory root)
-         (exists (progn (git-proofread--verify-revision rev)
-                        (git-proofread--file-in-revision-p rev path)))
+         (exists (git-proofread--file-in-revision-p rev path))
          (coding (coding-system-base
                   (or (buffer-local-value 'buffer-file-coding-system work-buffer)
                       'undecided)))
