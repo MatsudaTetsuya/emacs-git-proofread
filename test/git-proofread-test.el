@@ -864,6 +864,9 @@ FACES defaults to the faces of hunks."
 (ert-deftest git-proofread-test-session-auto-update ()
   (git-proofread-test--with-session "1\n2\n3\n" "1\nX\n3\n"
     (let ((session git-proofread--session))
+      (should (memq #'git-proofread--after-change after-change-functions))
+      (with-current-buffer (car (git-proofread-test--base-buffers))
+        (should-not (memq #'git-proofread--after-change after-change-functions)))
       (should-not (git-proofread-session-timer session))
       (goto-char (point-min))
       (insert "0\n")

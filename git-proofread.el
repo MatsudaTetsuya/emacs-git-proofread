@@ -799,10 +799,11 @@ The results for hunks whose text has not changed are reused."
               (add-hook 'change-major-mode-hook #'git-proofread--abandon nil t)
               (add-hook 'post-command-hook #'git-proofread--post-command nil t)
               (add-hook 'window-scroll-functions #'git-proofread--window-scrolled nil t)
-              (add-hook 'after-change-functions #'git-proofread--after-change nil t)
               (pcase-dolist (`(,variable . ,value) git-proofread--buffer-settings)
                 (set (make-local-variable variable) value))
               (git-proofread-mode 1)))
+          (with-current-buffer work-buffer
+            (add-hook 'after-change-functions #'git-proofread--after-change nil t))
           (with-current-buffer base-buffer
             (use-local-map (make-composed-keymap git-proofread-command-map
                                                  (current-local-map))))
@@ -831,9 +832,9 @@ major mode."
             (remove-hook 'change-major-mode-hook #'git-proofread--abandon t)
             (remove-hook 'post-command-hook #'git-proofread--post-command t)
             (remove-hook 'window-scroll-functions #'git-proofread--window-scrolled t)
-            (remove-hook 'after-change-functions #'git-proofread--after-change t)
             (git-proofread--delete-overlays)
             (when (eq buffer (git-proofread-session-work-buffer session))
+              (remove-hook 'after-change-functions #'git-proofread--after-change t)
               (pcase-dolist (`(,variable ,local . ,value)
                              (git-proofread-session-saved-settings session))
                 (if local
