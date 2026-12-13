@@ -267,6 +267,12 @@ such as CRLF line ends, do not show up as changes."
 (defface git-proofread-added '((t :inherit diff-added))
   "Face for the lines of a hunk in the working file.")
 
+(defface git-proofread-refine-removed '((t :inherit diff-refine-removed))
+  "Face for the changed tokens in a hunk of the base version.")
+
+(defface git-proofread-refine-added '((t :inherit diff-refine-added))
+  "Face for the changed tokens in a hunk of the working file.")
+
 (defface git-proofread-filler
   '((((class color) (background light)) :background "grey90" :extend t)
     (((class color) (background dark)) :background "grey20" :extend t)
@@ -277,6 +283,11 @@ such as CRLF line ends, do not show up as changes."
   "Overlay priority of hunks.
 It is below `hl-line-overlay-priority' so that the current line stays
 visible inside a hunk.")
+
+(defconst git-proofread--refine-priority -40
+  "Overlay priority of the changed tokens in a hunk.
+It is above `hl-line-overlay-priority' so that they stay visible on the
+current line.")
 
 (defun git-proofread--hunk-start (hunk side)
   "Return the start line of HUNK on SIDE, which is `base' or `work'."
@@ -304,6 +315,13 @@ LINE counts from 1 in the whole buffer, ignoring narrowing."
       (goto-char (point-min))
       (forward-line (1- line))
       (point))))
+
+(defun git-proofread--hunk-region (hunk side)
+  "Return (START . END) of the lines of HUNK on SIDE in the current buffer."
+  (let ((start (git-proofread--hunk-start hunk side)))
+    (cons (git-proofread--line-position start)
+          (git-proofread--line-position
+           (+ start (git-proofread--hunk-count hunk side))))))
 
 (defun git-proofread--delete-overlays ()
   "Delete the overlays of git-proofread in the current buffer."
@@ -349,6 +367,144 @@ them."
           (overlay-put overlay 'priority git-proofread--hunk-priority)))
       (when (> missing 0)
         (git-proofread--add-filler (+ start count) missing)))))
+
+;;;; Refining the hunks
+
+(defcustom git-proofread-refine-max-tokens 1000
+  "The most tokens on each side of a hunk whose changed tokens are shown.
+Tokens shared at the start and the end of both sides are not counted.
+The time to find the changed tokens grows with the product of the two
+numbers."
+  :type 'natnum)
+
+(defun git-proofread--tokenize (start end)
+  "Return the tokens of the current buffer from START to END.
+The value is a vector of strings.  A token is a run of blanks, a run of
+ASCII word and symbol constituents, or any other single character."
+  (save-excursion
+    (goto-char start)
+    (let ((tokens nil))
+      (while (< (point) end)
+        (let ((token-start (point)))
+          (when (zerop (skip-chars-forward "[:blank:]" end))
+            (let ((word-end (progn (skip-syntax-forward "w_" end) (point))))
+              (goto-char token-start)
+              ;; Words of non-ASCII text, such as Japanese, are split
+              ;; into characters, so that a change of one character in
+              ;; a sentence does not show as a change of the sentence.
+              (when (zerop (skip-chars-forward "[:ascii:]" word-end))
+                (forward-char 1))))
+          (push (buffer-substring-no-properties token-start (point)) tokens)))
+      (vconcat (nreverse tokens)))))
+
+(defun git-proofread--slide (tokens changed)
+  "Move the runs of changed TOKENS as far forward as they can go.
+CHANGED is a vector of flags, non-nil for each changed token of
+TOKENS; it is modified.  A run moves forward by one token when its
+first token is equal to the token after it, which keeps the rest of
+the tokens a common subsequence."
+  ;; Trimming the common end makes a run of added lines start with the
+  ;; newline before them, highlighting the end of the line above.
+  (let ((i 0)
+        (n (length tokens)))
+    (while (< i n)
+      (if (not (aref changed i))
+          (cl-incf i)
+        (let ((end (or (cl-position nil changed :start i) n)))
+          (if (and (< end n) (equal (aref tokens i) (aref tokens end)))
+              (progn
+                (aset changed i nil)
+                (aset changed end t)
+                (cl-incf i))
+            (setq i end)))))
+    changed))
+
+(defun git-proofread--ranges (flags)
+  "Return the indices of the non-nil elements of FLAGS, a vector, as ranges.
+Each range is (FROM . TO) for the consecutive indices from FROM to TO,
+excluding TO."
+  (let ((ranges nil))
+    (dotimes (i (length flags))
+      (when (aref flags i)
+        (if (and ranges (= (cdar ranges) i))
+            (setcdr (car ranges) (1+ i))
+          (push (cons i (1+ i)) ranges))))
+    (nreverse ranges)))
+
+(defun git-proofread--token-diff (a b)
+  "Return the tokens of A and B that are not in a longest common subsequence.
+A and B are vectors of strings.  The value is (A-RANGES . B-RANGES),
+ranges of indices as returned by `git-proofread--ranges'.  It is nil
+when either side has more tokens than `git-proofread-refine-max-tokens'
+between the tokens shared at the start and the end."
+  (let* ((prefix (or (cl-mismatch a b :test #'equal) (length a)))
+         (a-end (length a))
+         (b-end (length b)))
+    (while (and (> a-end prefix) (> b-end prefix)
+                (equal (aref a (1- a-end)) (aref b (1- b-end))))
+      (cl-decf a-end)
+      (cl-decf b-end))
+    (let ((n (- a-end prefix))
+          (m (- b-end prefix)))
+      (when (and (<= n git-proofread-refine-max-tokens)
+                 (<= m git-proofread-refine-max-tokens))
+        ;; Element (I, J) is the length of a longest common subsequence
+        ;; of the middle parts of A from I and B from J.
+        (let* ((width (1+ m))
+               (table (make-vector (* (1+ n) width) 0))
+               (a-changed (make-vector (length a) nil))
+               (b-changed (make-vector (length b) nil))
+               (i 0)
+               (j 0))
+          (cl-flet ((same (i j) (equal (aref a (+ prefix i)) (aref b (+ prefix j))))
+                    (length-at (i j) (aref table (+ (* i width) j))))
+            (cl-loop for i from (1- n) downto 0 do
+                     (cl-loop for j from (1- m) downto 0 do
+                              (aset table (+ (* i width) j)
+                                    (if (same i j)
+                                        (1+ (length-at (1+ i) (1+ j)))
+                                      (max (length-at (1+ i) j)
+                                           (length-at i (1+ j)))))))
+            (while (or (< i n) (< j m))
+              (cond
+               ((and (< i n) (< j m) (same i j))
+                (cl-incf i)
+                (cl-incf j))
+               ((and (< i n)
+                     (or (= j m)
+                         (>= (length-at (1+ i) j) (length-at i (1+ j)))))
+                (aset a-changed (+ prefix i) t)
+                (cl-incf i))
+               (t
+                (aset b-changed (+ prefix j) t)
+                (cl-incf j)))))
+          (cons (git-proofread--ranges (git-proofread--slide a a-changed))
+                (git-proofread--ranges (git-proofread--slide b b-changed))))))))
+
+(defun git-proofread--changed-chars (a b)
+  "Return the characters of the tokens of A and B not in their common part.
+A and B are vectors of tokens as returned by `git-proofread--tokenize'.
+The value is (A-RANGES . B-RANGES), each a list of (FROM . TO) offsets
+of characters from the start of the first token, excluding TO.  It is
+nil when `git-proofread--token-diff' gives nil."
+  (cl-flet ((chars (tokens ranges)
+              (let ((offsets (make-vector (1+ (length tokens)) 0)))
+                (dotimes (i (length tokens))
+                  (aset offsets (1+ i) (+ (aref offsets i) (length (aref tokens i)))))
+                (mapcar (lambda (range)
+                          (cons (aref offsets (car range)) (aref offsets (cdr range))))
+                        ranges))))
+    (when-let* ((ranges (git-proofread--token-diff a b)))
+      (cons (chars a (car ranges)) (chars b (cdr ranges))))))
+
+(defun git-proofread--add-refinements (start ranges face)
+  "Highlight RANGES of characters from START in the current buffer with FACE.
+RANGES is a list of (FROM . TO) offsets from START, excluding TO."
+  (pcase-dolist (`(,from . ,to) ranges)
+    (let ((overlay (make-overlay (+ start from) (+ start to))))
+      (overlay-put overlay 'git-proofread t)
+      (overlay-put overlay 'face face)
+      (overlay-put overlay 'priority git-proofread--refine-priority))))
 
 ;;;; Mapping lines between the sides
 
@@ -442,9 +598,11 @@ LOCAL meaning it had a local value.
 BASE-VIEW and WORK-VIEW are the views of the two windows, as returned
 by `git-proofread--window-view', when they were last kept in step.
 FACING is (SIDE POINT . LINE): the other window's point was last put
-on LINE, unless out of view, for POINT on SIDE."
+on LINE, unless out of view, for POINT on SIDE.
+REFINED maps (BASE-TEXT . WORK-TEXT) of each hunk changing lines to its
+changed characters, as returned by `git-proofread--changed-chars'."
   base-buffer work-buffer hunks window-config base-window work-window
-  saved-settings base-view work-view facing)
+  saved-settings base-view work-view facing refined)
 
 (defvar-local git-proofread--session nil
   "The `git-proofread-session' the current buffer belongs to.")
@@ -512,7 +670,42 @@ Turning it off in either buffer ends the comparison."
     (with-current-buffer (git-proofread-session-base-buffer session)
       (git-proofread--highlight-side hunks 'base 'git-proofread-removed))
     (with-current-buffer (git-proofread-session-work-buffer session)
-      (git-proofread--highlight-side hunks 'work 'git-proofread-added))))
+      (git-proofread--highlight-side hunks 'work 'git-proofread-added))
+    (git-proofread--refine session)))
+
+(defun git-proofread--refine (session)
+  "Highlight the changed tokens in the hunks of SESSION changing lines.
+The results for hunks whose text has not changed are reused."
+  (let ((old (git-proofread-session-refined session))
+        (new (make-hash-table :test #'equal)))
+    (cl-flet ((in-side (side function &rest args)
+                (with-current-buffer (git-proofread--side-buffer session side)
+                  (save-restriction
+                    (widen)
+                    (apply function args)))))
+      (dolist (hunk (git-proofread-session-hunks session))
+        (unless (or (zerop (git-proofread-hunk-base-count hunk))
+                    (zerop (git-proofread-hunk-work-count hunk)))
+          (pcase-let*
+              ((`(,base-start . ,base-end)
+                (in-side 'base #'git-proofread--hunk-region hunk 'base))
+               (`(,work-start . ,work-end)
+                (in-side 'work #'git-proofread--hunk-region hunk 'work))
+               (key (cons (in-side 'base #'buffer-substring-no-properties
+                                   base-start base-end)
+                          (in-side 'work #'buffer-substring-no-properties
+                                   work-start work-end)))
+               (chars (or (gethash key new)
+                          (and old (gethash key old))
+                          (git-proofread--changed-chars
+                           (in-side 'base #'git-proofread--tokenize base-start base-end)
+                           (in-side 'work #'git-proofread--tokenize work-start work-end)))))
+            (puthash key chars new)
+            (in-side 'base #'git-proofread--add-refinements
+                     base-start (car chars) 'git-proofread-refine-removed)
+            (in-side 'work #'git-proofread--add-refinements
+                     work-start (cdr chars) 'git-proofread-refine-added)))))
+    (setf (git-proofread-session-refined session) new)))
 
 (defun git-proofread--show (session)
   "Show the buffers of SESSION side by side in the selected frame."

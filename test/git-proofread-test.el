@@ -404,6 +404,69 @@ diff --git a/base b/work
 (ert-deftest git-proofread-test-diff-buffers-binary ()
   (should-error (git-proofread-test--diff "" "a\0b\n") :type 'user-error))
 
+;;;; Refining the hunks
+
+(defun git-proofread-test--tokenize (text &optional syntax-table)
+  "Return the tokens of TEXT with SYNTAX-TABLE as a list."
+  (with-temp-buffer
+    (with-syntax-table (or syntax-table emacs-lisp-mode-syntax-table)
+      (insert text)
+      (append (git-proofread--tokenize (point-min) (point-max)) nil))))
+
+(ert-deftest git-proofread-test-tokenize ()
+  (should (equal (git-proofread-test--tokenize "  (foo-bar 1)\n")
+                 '("  " "(" "foo-bar" " " "1" ")" "\n")))
+  (let ((table (make-syntax-table)))
+    (modify-syntax-entry ?- "." table)
+    (should (equal (git-proofread-test--tokenize "foo-bar_1" table)
+                   '("foo" "-" "bar_1"))))
+  (should (equal (git-proofread-test--tokenize ";; 値を返す\n")
+                 '(";" ";" " " "値" "を" "返" "す" "\n")))
+  (should (equal (git-proofread-test--tokenize "abc日本 x")
+                 '("abc" "日" "本" " " "x")))
+  (should (equal (git-proofread-test--tokenize "a\t　 \n\nb")
+                 '("a" "\t　 " "\n" "\n" "b")))
+  (should (equal (git-proofread-test--tokenize "") nil))
+  (with-temp-buffer
+    (insert "foo bar baz")
+    (should (equal (git-proofread--tokenize 3 10) ["o" " " "bar" " " "b"]))))
+
+(defun git-proofread-test--changed (a b)
+  "Return the changed text of A and B, strings of Emacs Lisp."
+  (let ((chars (git-proofread--changed-chars
+                (vconcat (git-proofread-test--tokenize a))
+                (vconcat (git-proofread-test--tokenize b)))))
+    (and chars
+         (cl-flet ((texts (text ranges)
+                     (mapcar (lambda (range) (substring text (car range) (cdr range)))
+                             ranges)))
+           (list (texts a (car chars)) (texts b (cdr chars)))))))
+
+(ert-deftest git-proofread-test-token-diff ()
+  (should (equal (git-proofread--token-diff ["a" "b" "c"] ["a" "b" "c"]) '(nil)))
+  (should (equal (git-proofread--token-diff ["a" "b" "c"] ["a" "x" "c"])
+                 '(((1 . 2)) . ((1 . 2)))))
+  (should (equal (git-proofread--token-diff ["a" "b"] ["x" "a" "y" "y" "b" "z"])
+                 '(nil . ((0 . 1) (2 . 4) (5 . 6)))))
+  (should (equal (git-proofread--token-diff ["a" "b" "c" "d"] ["c" "d" "a" "b"])
+                 '(((0 . 2)) . ((2 . 4)))))
+  (should (equal (git-proofread--token-diff [] ["a"]) '(nil . ((0 . 1)))))
+  (let ((git-proofread-refine-max-tokens 2))
+    (should (equal (git-proofread--token-diff ["s" "a" "b" "s"] ["s" "x" "y" "s"])
+                   '(((1 . 3)) . ((1 . 3)))))
+    (should-not (git-proofread--token-diff ["a" "b" "c"] ["x"]))
+    (should-not (git-proofread--token-diff ["x"] ["a" "b" "c"])))
+  (should (equal (git-proofread-test--changed "(bar x)\n" "(bar (baz x))\n")
+                 '(nil ("(baz " ")"))))
+  (should (equal (git-proofread-test--changed ";; 値を返す\n" ";; 値を返却する\n")
+                 '(nil ("却" "る"))))
+  (should (equal (git-proofread-test--changed "  (foo)\n" "    (foo)  \n")
+                 '(("  ") ("    " "  "))))
+  (should (equal (git-proofread-test--changed "(setq a 1)\nb\n" "(setq x 1)\nc\nb\n")
+                 '(("a") ("x" "c\n"))))
+  (should (equal (git-proofread-test--changed "(setq x 1)\nc\nb\n" "(setq a 1)\nb\n")
+                 '(("x" "c\n") ("a")))))
+
 ;;;; Mapping lines between the sides
 
 (defconst git-proofread-test--mapping-hunks
@@ -479,12 +542,21 @@ the comparison started."
                             (overlays-in (point-min) (point-max))))
         (lambda (a b) (< (overlay-start a) (overlay-start b)))))
 
-(defun git-proofread-test--highlighted ()
-  "Return the text and face of each hunk overlay in the current buffer."
-  (mapcar (lambda (overlay)
-            (list (buffer-substring (overlay-start overlay) (overlay-end overlay))
-                  (overlay-get overlay 'face)))
-          (git-proofread-test--overlays 'face)))
+(defun git-proofread-test--highlighted (&optional faces)
+  "Return the text and face of each overlay with FACES in the current buffer.
+FACES defaults to the faces of hunks."
+  (let ((faces (or faces '(git-proofread-removed git-proofread-added))))
+    (mapcan (lambda (overlay)
+              (when (memq (overlay-get overlay 'face) faces)
+                (list (list (buffer-substring-no-properties
+                             (overlay-start overlay) (overlay-end overlay))
+                            (overlay-get overlay 'face)))))
+            (git-proofread-test--overlays 'face))))
+
+(defun git-proofread-test--refined ()
+  "Return the text of each overlay of changed tokens in the current buffer."
+  (mapcar #'car (git-proofread-test--highlighted
+                 '(git-proofread-refine-removed git-proofread-refine-added))))
 
 (defun git-proofread-test--fillers ()
   "Return the line and text of each filler in the current buffer."
@@ -492,6 +564,37 @@ the comparison started."
             (list (line-number-at-pos (overlay-start overlay) t)
                   (substring-no-properties (overlay-get overlay 'before-string))))
           (git-proofread-test--overlays 'before-string)))
+
+(ert-deftest git-proofread-test-session-refine ()
+  (git-proofread-test--with-session
+      "(setq a 1)\n;; 値を返す\nkeep\nold\nkeep\n"
+      "(setq b 1)\n;; 値を返却する\nkeep\nkeep\nnew\n"
+    (should (equal (git-proofread-test--refined) '("b" "却" "る")))
+    (should (equal (mapcar #'cadr (git-proofread-test--highlighted
+                                   '(git-proofread-refine-added)))
+                   '(git-proofread-refine-added git-proofread-refine-added
+                     git-proofread-refine-added)))
+    (with-current-buffer (car (git-proofread-test--base-buffers))
+      (should (equal (git-proofread-test--highlighted
+                      '(git-proofread-refine-removed))
+                     '(("a" git-proofread-refine-removed)))))
+    (let ((computed 0)
+          (changed-chars (symbol-function 'git-proofread--changed-chars)))
+      (cl-letf (((symbol-function 'git-proofread--changed-chars)
+                 (lambda (a b)
+                   (cl-incf computed)
+                   (funcall changed-chars a b))))
+        (goto-char (point-max))
+        (insert "more\n")
+        (narrow-to-region (point-min) (git-proofread--line-position 2))
+        (git-proofread-refresh)
+        (should (= computed 0))
+        (widen)
+        (goto-char (point-min))
+        (insert ";")
+        (git-proofread-refresh)
+        (should (= computed 1))
+        (should (equal (git-proofread-test--refined) '(";" "b" "却" "る")))))))
 
 (defun git-proofread-test--line (buffer)
   "Return the line of the point of BUFFER's window."
