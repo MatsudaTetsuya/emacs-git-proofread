@@ -570,15 +570,15 @@ HUNKS-TICK is the `buffer-chars-modified-tick' of the working buffer
 when HUNKS were computed.
 WINDOW-CONFIG is the window configuration to restore when it ends.
 BASE-WINDOW and WORK-WINDOW are the windows it was shown in.
-BASE-VIEW and WORK-VIEW are the views of the two windows, as returned
-by `git-proofread--window-view', when they were last kept in step.
-FACING is (SIDE POINT . LINE): the other window's point was last put
-on LINE, unless out of view, for POINT on SIDE.
+VIEWS is the value of `git-proofread--views' when the windows were
+last kept in step.
+FACING is ((SIDE . POINT) . LINE): the other window's point was last
+put on LINE, unless out of view, for POINT on SIDE.
 REFINED maps (BASE-TEXT . WORK-TEXT) of each hunk changing lines to its
 changed characters, as returned by `git-proofread--changed-chars'.
 TIMER is the idle timer to update the hunks after an edit, if any."
   base-buffer work-buffer hunks hunks-tick window-config base-window work-window
-  base-view work-view facing refined timer)
+  views facing refined timer)
 
 (defvar-local git-proofread--session nil
   "The `git-proofread-session' the current buffer belongs to.")
@@ -813,16 +813,13 @@ major mode."
 
 ;;;; Keeping the windows in step
 
-(defun git-proofread--window-view (window)
-  "Return (START . VSCROLL) of WINDOW, VSCROLL in pixels."
-  (cons (window-start window) (window-vscroll window t)))
-
-(defun git-proofread--record-views (session)
-  "Record the current views of SESSION's windows."
-  (setf (git-proofread-session-base-view session)
-        (git-proofread--window-view (git-proofread-session-base-window session))
-        (git-proofread-session-work-view session)
-        (git-proofread--window-view (git-proofread-session-work-window session))))
+(defun git-proofread--views (session)
+  "Return (SIDE START . VSCROLL) of each window of SESSION.
+VSCROLL is in pixels."
+  (mapcar (lambda (side)
+            (let ((window (git-proofread--side-window session side)))
+              (cl-list* side (window-start window) (window-vscroll window t))))
+          '(base work)))
 
 (defun git-proofread--top-row (session side)
   "Return the row at the top of SESSION's window on SIDE."
@@ -877,17 +874,18 @@ view instead, as redisplay would otherwise scroll the window."
          (other (git-proofread--other-side side))
          (window (git-proofread--side-window session other))
          (column (current-column))
+         (here (cons side (point)))
          (facing (git-proofread-session-facing session))
          ;; Kept while point stays, so that it is not mapped again after
          ;; `git-proofread--goto-hunk' put it on the start of a hunk.
-         (wanted (if (equal (list side (point)) (take 2 facing))
-                     (cddr facing)
+         (wanted (if (equal here (car facing))
+                     (cdr facing)
                    (git-proofread--map-line hunks side (line-number-at-pos nil t))))
          (line (git-proofread--clamp-line
                 hunks other wanted
                 (git-proofread--top-row session other)
                 (window-body-height window))))
-    (setf (git-proofread-session-facing session) (cons side (cons (point) wanted)))
+    (setf (git-proofread-session-facing session) (cons here wanted))
     (with-current-buffer (git-proofread--side-buffer session other)
       (set-window-point window (save-excursion
                                  (goto-char (git-proofread--line-position line))
@@ -903,14 +901,10 @@ window unless the other one scrolled."
     (let* ((selected (cl-find (selected-window) '(base work)
                               :key (lambda (side)
                                      (git-proofread--side-window session side))))
-           (moved (cl-remove-if
-                   (lambda (side)
-                     (equal (git-proofread--window-view
-                             (git-proofread--side-window session side))
-                            (if (eq side 'base)
-                                (git-proofread-session-base-view session)
-                              (git-proofread-session-work-view session))))
-                   '(base work)))
+           (moved (mapcar #'car (cl-set-difference
+                                 (git-proofread--views session)
+                                 (git-proofread-session-views session)
+                                 :test #'equal)))
            (source (or source
                        (if (memq selected moved) selected (car moved)))))
       (when source
@@ -919,7 +913,8 @@ window unless the other one scrolled."
       (when (and selected (memq source (list nil selected)))
         (with-current-buffer (git-proofread--side-buffer session selected)
           (git-proofread--sync-point session selected)))
-      (git-proofread--record-views session))))
+      (setf (git-proofread-session-views session)
+            (git-proofread--views session)))))
 
 (defun git-proofread--post-command ()
   "Keep the windows in step after a command."
@@ -997,10 +992,10 @@ changed since."
 A buffer narrowed to exclude the hunk is widened."
   (let ((side (git-proofread--side session)))
     (setf (git-proofread-session-facing session)
-          (cons side (cons (git-proofread--line-position
-                            (git-proofread--hunk-start hunk side))
-                           (git-proofread--hunk-start
-                            hunk (git-proofread--other-side side))))))
+          (cons (cons side (git-proofread--line-position
+                            (git-proofread--hunk-start hunk side)))
+                (git-proofread--hunk-start
+                 hunk (git-proofread--other-side side)))))
   (dolist (side '(base work))
     (let ((buffer (git-proofread--side-buffer session side)))
       (with-current-buffer buffer
