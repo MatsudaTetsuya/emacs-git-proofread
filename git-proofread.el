@@ -997,12 +997,15 @@ window unless the other one scrolled."
   (unless (= (git-proofread-session-hunks-tick session)
              (buffer-chars-modified-tick
               (git-proofread-session-work-buffer session)))
-    (git-proofread--update session)
-    (git-proofread--sync session
-                         (if (eq (selected-window)
-                                 (git-proofread-session-base-window session))
-                             'base
-                           'work))))
+    ;; Timers do not save the match data, and the command being typed,
+    ;; such as `query-replace', may still use it.
+    (save-match-data
+      (git-proofread--update session)
+      (git-proofread--sync session
+                           (if (eq (selected-window)
+                                   (git-proofread-session-base-window session))
+                               'base
+                             'work)))))
 
 ;;;; Commands
 
