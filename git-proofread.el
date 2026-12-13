@@ -50,6 +50,12 @@
   "The git program used by git-proofread."
   :type 'string)
 
+(defcustom git-proofread-update-delay 1.0
+  "Seconds of idle time after an edit before the hunks are updated.
+If nil, they are updated only by `git-proofread-refresh'."
+  :type '(choice (number :tag "Seconds")
+                 (const :tag "Only by `git-proofread-refresh'" nil)))
+
 ;;;; Running git
 
 (defun git-proofread--call-git (args)
@@ -619,9 +625,10 @@ by `git-proofread--window-view', when they were last kept in step.
 FACING is (SIDE POINT . LINE): the other window's point was last put
 on LINE, unless out of view, for POINT on SIDE.
 REFINED maps (BASE-TEXT . WORK-TEXT) of each hunk changing lines to its
-changed characters, as returned by `git-proofread--changed-chars'."
+changed characters, as returned by `git-proofread--changed-chars'.
+TIMER is the idle timer to update the hunks after an edit, if any."
   base-buffer work-buffer hunks hunks-tick window-config base-window work-window
-  saved-settings base-view work-view facing refined)
+  saved-settings base-view work-view facing refined timer)
 
 (defvar-local git-proofread--session nil
   "The `git-proofread-session' the current buffer belongs to.")
@@ -795,6 +802,8 @@ The results for hunks whose text has not changed are reused."
               (pcase-dolist (`(,variable . ,value) git-proofread--buffer-settings)
                 (set (make-local-variable variable) value))
               (git-proofread-mode 1)))
+          (with-current-buffer work-buffer
+            (add-hook 'after-change-functions #'git-proofread--after-change nil t))
           (with-current-buffer base-buffer
             (use-local-map (make-composed-keymap git-proofread-command-map
                                                  (current-local-map))))
@@ -810,6 +819,8 @@ The results for hunks whose text has not changed are reused."
 BUSY is a buffer of SESSION that is being killed or is changing its
 major mode."
   (let ((base-buffer (git-proofread-session-base-buffer session)))
+    (when-let* ((timer (git-proofread-session-timer session)))
+      (cancel-timer timer))
     (dolist (buffer (list base-buffer (git-proofread-session-work-buffer session)))
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
@@ -823,6 +834,7 @@ major mode."
             (remove-hook 'window-scroll-functions #'git-proofread--window-scrolled t)
             (git-proofread--delete-overlays)
             (when (eq buffer (git-proofread-session-work-buffer session))
+              (remove-hook 'after-change-functions #'git-proofread--after-change t)
               (pcase-dolist (`(,variable ,local . ,value)
                              (git-proofread-session-saved-settings session))
                 (if local
@@ -967,6 +979,34 @@ window unless the other one scrolled."
   "Keep the windows in step after redisplay scrolled WINDOW."
   (when (and git-proofread--session (eq window (selected-window)))
     (git-proofread--sync git-proofread--session)))
+
+;;;; Updating after edits
+
+(defun git-proofread--after-change (&rest _)
+  "Update the hunks of the current buffer's session once idle."
+  (let ((session git-proofread--session))
+    (when (and session
+               git-proofread-update-delay
+               (not (git-proofread-session-timer session)))
+      (setf (git-proofread-session-timer session)
+            (run-with-idle-timer git-proofread-update-delay nil
+                                 #'git-proofread--auto-update session)))))
+
+(defun git-proofread--auto-update (session)
+  "Update the hunks of SESSION if the working buffer changed since."
+  (setf (git-proofread-session-timer session) nil)
+  (unless (= (git-proofread-session-hunks-tick session)
+             (buffer-chars-modified-tick
+              (git-proofread-session-work-buffer session)))
+    ;; Timers do not save the match data, and the command being typed,
+    ;; such as `query-replace', may still use it.
+    (save-match-data
+      (git-proofread--update session)
+      (git-proofread--sync session
+                           (if (eq (selected-window)
+                                   (git-proofread-session-base-window session))
+                               'base
+                             'work)))))
 
 ;;;; Commands
 
