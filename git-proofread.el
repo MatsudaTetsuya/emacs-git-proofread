@@ -182,31 +182,28 @@ would be inserted; it is one past the last line at the end of a file."
   "^@@ -\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? \\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@"
   "Regexp matching a hunk header of git diff, capturing its four numbers.")
 
-(defun git-proofread--hunk-side (start count)
-  "Return (START . COUNT) of one side of a hunk header as numbers.
-START and COUNT are the strings in the header; a missing COUNT means 1.
-For a COUNT of 0, git gives the line after which lines are inserted,
-so the line before which they are inserted is returned instead."
-  (let ((start (string-to-number start))
-        (count (if count (string-to-number count) 1)))
+(defun git-proofread--hunk-side (group)
+  "Return (START . COUNT) of one side of the hunk header just matched.
+GROUP is the group of its start; that of its count follows, and a
+missing count means 1.  For a count of 0, git gives the line after
+which lines are inserted, so the line before which they are inserted
+is returned instead."
+  (let ((start (string-to-number (match-string group)))
+        (count (if-let* ((count (match-string (1+ group))))
+                   (string-to-number count)
+                 1)))
     (cons (if (zerop count) (1+ start) start) count)))
 
-(defun git-proofread--parse-hunks (diff)
-  "Return the list of `git-proofread-hunk' in DIFF, a git diff -U0 output."
-  (let ((hunks nil)
-        (pos 0))
-    (while (string-match git-proofread--hunk-header-regexp diff pos)
-      (pcase-let ((`(,base-start . ,base-count)
-                   (git-proofread--hunk-side (match-string 1 diff)
-                                             (match-string 2 diff)))
-                  (`(,work-start . ,work-count)
-                   (git-proofread--hunk-side (match-string 3 diff)
-                                             (match-string 4 diff))))
+(defun git-proofread--parse-hunks ()
+  "Return the `git-proofread-hunk's of the git diff -U0 output after point."
+  (let ((hunks nil))
+    (while (re-search-forward git-proofread--hunk-header-regexp nil t)
+      (pcase-let ((`(,base-start . ,base-count) (git-proofread--hunk-side 1))
+                  (`(,work-start . ,work-count) (git-proofread--hunk-side 3)))
         (push (make-git-proofread-hunk
                :base-start base-start :base-count base-count
                :work-start work-start :work-count work-count)
-              hunks))
-      (setq pos (match-end 0)))
+              hunks)))
     (nreverse hunks)))
 
 (defun git-proofread--write-buffer (buffer file)
@@ -243,7 +240,7 @@ such as CRLF line ends, do not show up as changes."
             (goto-char (point-min))
             (when (re-search-forward "^Binary files " nil t)
               (user-error "Binary content cannot be compared"))
-            (git-proofread--parse-hunks (buffer-string))))
+            (git-proofread--parse-hunks)))
       (delete-file base-file)
       (delete-file work-file))))
 
