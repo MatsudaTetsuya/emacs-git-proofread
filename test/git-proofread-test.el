@@ -569,11 +569,10 @@ FACES defaults to the faces of hunks."
   (git-proofread-test--with-session
       "(setq a 1)\n;; 値を返す\nkeep\nold\nkeep\n"
       "(setq b 1)\n;; 値を返却する\nkeep\nkeep\nnew\n"
-    (should (equal (git-proofread-test--refined) '("b" "却" "る")))
-    (should (equal (mapcar #'cadr (git-proofread-test--highlighted
-                                   '(git-proofread-refine-added)))
-                   '(git-proofread-refine-added git-proofread-refine-added
-                     git-proofread-refine-added)))
+    (should (equal (git-proofread-test--highlighted '(git-proofread-refine-added))
+                   '(("b" git-proofread-refine-added)
+                     ("却" git-proofread-refine-added)
+                     ("る" git-proofread-refine-added))))
     (with-current-buffer (car (git-proofread-test--base-buffers))
       (should (equal (git-proofread-test--highlighted
                       '(git-proofread-refine-removed))
