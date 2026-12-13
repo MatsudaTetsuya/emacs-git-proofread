@@ -398,7 +398,7 @@ ASCII word and symbol constituents, or any other single character."
       (vconcat (nreverse tokens)))))
 
 (defun git-proofread--slide (tokens changed)
-  "Move the runs of changed TOKENS as far forward as they can go.
+  "Move each run of changed TOKENS as far forward as it can go.
 CHANGED is a vector of flags, non-nil for each changed token of
 TOKENS; it is modified.  A run moves forward by one token when its
 first token is equal to the token after it, which keeps the rest of
