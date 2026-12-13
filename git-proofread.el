@@ -564,23 +564,12 @@ A line is shown if its row is one of the HEIGHT rows from TOP."
 
 ;;;; Sessions
 
-(defconst git-proofread--buffer-settings
-  '(;; A wrapped line takes more rows on one side only.
-    (truncate-lines . t)
-    ;; A margin makes redisplay scroll the other window by itself when
-    ;; its point is kept at an edge.
-    (scroll-margin . 0))
-  "Variables set in both buffers during a comparison, with their values.")
-
 (cl-defstruct git-proofread-session
   "The state shared by the two buffers of a comparison.
 HUNKS-TICK is the `buffer-chars-modified-tick' of the working buffer
 when HUNKS were computed.
 WINDOW-CONFIG is the window configuration to restore when it ends.
 BASE-WINDOW and WORK-WINDOW are the windows it was shown in.
-SAVED-SETTINGS has (VARIABLE LOCAL . VALUE) for each variable of
-`git-proofread--buffer-settings' in the working buffer before it,
-LOCAL meaning it had a local value.
 BASE-VIEW and WORK-VIEW are the views of the two windows, as returned
 by `git-proofread--window-view', when they were last kept in step.
 FACING is (SIDE POINT . LINE): the other window's point was last put
@@ -589,10 +578,14 @@ REFINED maps (BASE-TEXT . WORK-TEXT) of each hunk changing lines to its
 changed characters, as returned by `git-proofread--changed-chars'.
 TIMER is the idle timer to update the hunks after an edit, if any."
   base-buffer work-buffer hunks hunks-tick window-config base-window work-window
-  saved-settings base-view work-view facing refined timer)
+  base-view work-view facing refined timer)
 
 (defvar-local git-proofread--session nil
   "The `git-proofread-session' the current buffer belongs to.")
+
+(defvar-local git-proofread--saved-settings nil
+  "The state before a comparison of the variables it set in this buffer.
+It is as returned by `buffer-local-set-state'.")
 
 (defvar-keymap git-proofread-command-map
   :doc "Keymap of the commands of a comparison.
@@ -751,15 +744,7 @@ hunks whose text has not changed are reused."
     (unwind-protect
         (let ((session (make-git-proofread-session
                         :base-buffer base-buffer :work-buffer work-buffer
-                        :window-config window-config
-                        :saved-settings
-                        (with-current-buffer work-buffer
-                          (mapcar (lambda (setting)
-                                    (let ((variable (car setting)))
-                                      (cons variable
-                                            (cons (local-variable-p variable)
-                                                  (symbol-value variable)))))
-                                  git-proofread--buffer-settings)))))
+                        :window-config window-config)))
           (git-proofread--compute session)
           (git-proofread--show session)
           (dolist (buffer (list base-buffer work-buffer))
@@ -769,8 +754,13 @@ hunks whose text has not changed are reused."
               (add-hook 'change-major-mode-hook #'git-proofread--abandon nil t)
               (add-hook 'post-command-hook #'git-proofread--post-command nil t)
               (add-hook 'window-scroll-functions #'git-proofread--window-scrolled nil t)
-              (pcase-dolist (`(,variable . ,value) git-proofread--buffer-settings)
-                (set (make-local-variable variable) value))
+              (setq git-proofread--saved-settings
+                    (buffer-local-set-state
+                     ;; A wrapped line takes more rows on one side only.
+                     truncate-lines t
+                     ;; A margin makes redisplay scroll the other window
+                     ;; by itself when its point is kept at an edge.
+                     scroll-margin 0))
               (git-proofread-mode 1)))
           (with-current-buffer work-buffer
             (add-hook 'after-change-functions #'git-proofread--after-change nil t))
@@ -802,14 +792,9 @@ major mode."
             (remove-hook 'change-major-mode-hook #'git-proofread--abandon t)
             (remove-hook 'post-command-hook #'git-proofread--post-command t)
             (remove-hook 'window-scroll-functions #'git-proofread--window-scrolled t)
+            (remove-hook 'after-change-functions #'git-proofread--after-change t)
             (git-proofread--delete-overlays)
-            (when (eq buffer (git-proofread-session-work-buffer session))
-              (remove-hook 'after-change-functions #'git-proofread--after-change t)
-              (pcase-dolist (`(,variable ,local . ,value)
-                             (git-proofread-session-saved-settings session))
-                (if local
-                    (set variable value)
-                  (kill-local-variable variable))))
+            (buffer-local-restore-state git-proofread--saved-settings)
             (git-proofread-mode -1)))))
     (when (buffer-live-p base-buffer)
       (if (eq base-buffer busy)
