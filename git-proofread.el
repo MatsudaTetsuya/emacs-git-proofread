@@ -50,6 +50,12 @@
   "The git program used by git-proofread."
   :type 'string)
 
+(defcustom git-proofread-update-delay 1.0
+  "Seconds of idle time after an edit before the hunks are updated.
+If nil, they are updated only by `git-proofread-refresh'."
+  :type '(choice (number :tag "Seconds")
+                 (const :tag "Only by `git-proofread-refresh'" nil)))
+
 ;;;; Running git
 
 (defun git-proofread--call-git (args)
@@ -619,9 +625,10 @@ by `git-proofread--window-view', when they were last kept in step.
 FACING is (SIDE POINT . LINE): the other window's point was last put
 on LINE, unless out of view, for POINT on SIDE.
 REFINED maps (BASE-TEXT . WORK-TEXT) of each hunk changing lines to its
-changed characters, as returned by `git-proofread--changed-chars'."
+changed characters, as returned by `git-proofread--changed-chars'.
+TIMER is the idle timer to update the hunks after an edit, if any."
   base-buffer work-buffer hunks hunks-tick window-config base-window work-window
-  saved-settings base-view work-view facing refined)
+  saved-settings base-view work-view facing refined timer)
 
 (defvar-local git-proofread--session nil
   "The `git-proofread-session' the current buffer belongs to.")
@@ -792,6 +799,7 @@ The results for hunks whose text has not changed are reused."
               (add-hook 'change-major-mode-hook #'git-proofread--abandon nil t)
               (add-hook 'post-command-hook #'git-proofread--post-command nil t)
               (add-hook 'window-scroll-functions #'git-proofread--window-scrolled nil t)
+              (add-hook 'after-change-functions #'git-proofread--after-change nil t)
               (pcase-dolist (`(,variable . ,value) git-proofread--buffer-settings)
                 (set (make-local-variable variable) value))
               (git-proofread-mode 1)))
@@ -810,6 +818,8 @@ The results for hunks whose text has not changed are reused."
 BUSY is a buffer of SESSION that is being killed or is changing its
 major mode."
   (let ((base-buffer (git-proofread-session-base-buffer session)))
+    (when-let* ((timer (git-proofread-session-timer session)))
+      (cancel-timer timer))
     (dolist (buffer (list base-buffer (git-proofread-session-work-buffer session)))
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
@@ -821,6 +831,7 @@ major mode."
             (remove-hook 'change-major-mode-hook #'git-proofread--abandon t)
             (remove-hook 'post-command-hook #'git-proofread--post-command t)
             (remove-hook 'window-scroll-functions #'git-proofread--window-scrolled t)
+            (remove-hook 'after-change-functions #'git-proofread--after-change t)
             (git-proofread--delete-overlays)
             (when (eq buffer (git-proofread-session-work-buffer session))
               (pcase-dolist (`(,variable ,local . ,value)
@@ -967,6 +978,31 @@ window unless the other one scrolled."
   "Keep the windows in step after redisplay scrolled WINDOW."
   (when (and git-proofread--session (eq window (selected-window)))
     (git-proofread--sync git-proofread--session)))
+
+;;;; Updating after edits
+
+(defun git-proofread--after-change (&rest _)
+  "Update the hunks of the current buffer's session once idle."
+  (let ((session git-proofread--session))
+    (when (and session
+               git-proofread-update-delay
+               (not (git-proofread-session-timer session)))
+      (setf (git-proofread-session-timer session)
+            (run-with-idle-timer git-proofread-update-delay nil
+                                 #'git-proofread--auto-update session)))))
+
+(defun git-proofread--auto-update (session)
+  "Update the hunks of SESSION if the working buffer changed since."
+  (setf (git-proofread-session-timer session) nil)
+  (unless (= (git-proofread-session-hunks-tick session)
+             (buffer-chars-modified-tick
+              (git-proofread-session-work-buffer session)))
+    (git-proofread--update session)
+    (git-proofread--sync session
+                         (if (eq (selected-window)
+                                 (git-proofread-session-base-window session))
+                             'base
+                           'work))))
 
 ;;;; Commands
 
