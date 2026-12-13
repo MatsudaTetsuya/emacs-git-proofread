@@ -626,15 +626,26 @@ top moves down when a filler would otherwise fill the whole window."
                (`(,line . ,skip) (git-proofread--row-line hunks side row))
                (filler (git-proofread--filler-before hunks side line))
                (height (window-body-height window)))
-    ;; Redisplay scrolls a window by itself when no text of the buffer
-    ;; can be shown in it, which a filler as tall as it would cause.
-    (cond
-     ((display-graphic-p (window-frame window))
-      (setq skip (max skip (- filler height -1))))
-     ((and (>= filler height) (> line 1))
-      (setq line (1- line)
-            skip 0)))
     (with-current-buffer (window-buffer window)
+      ;; Past the last line of a file without a final newline, LINE
+      ;; starts on that line.  Its row comes before the filler and holds
+      ;; the only positions left to show, so it is not scrolled off.
+      (unless (save-restriction
+                (widen)
+                (save-excursion
+                  (goto-char (git-proofread--line-position line))
+                  (bolp)))
+        (setq line (1- line)
+              skip 0
+              filler 0))
+      ;; Redisplay scrolls a window by itself when no text of the buffer
+      ;; can be shown in it, which a filler as tall as it would cause.
+      (cond
+       ((display-graphic-p (window-frame window))
+        (setq skip (max skip (- filler height -1))))
+       ((and (>= filler height) (> line 1))
+        (setq line (1- line)
+              skip 0)))
       ;; A forced start would reset the vscroll in the next redisplay,
       ;; and an unforced one is kept only while point is in view.
       (set-window-start window (git-proofread--line-position line) t)

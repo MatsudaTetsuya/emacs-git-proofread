@@ -640,6 +640,15 @@ the comparison started."
         (with-current-buffer (window-buffer base-window)
           (should (= (line-number-at-pos (window-point base-window) t) 2)))))))
 
+(ert-deftest git-proofread-test-session-sync-end-without-newline ()
+  (git-proofread-test--with-session "1\n2\n3\n4\n5" "1\n2\n3\n4\n5\n6\n7\n8\n"
+    (let* ((work-window (selected-window))
+           (base-window (window-in-direction 'left work-window)))
+      (set-window-start work-window (git-proofread--line-position 6))
+      (run-hooks 'post-command-hook)
+      (with-current-buffer (window-buffer base-window)
+        (should (= (window-start base-window) (git-proofread--line-position 5)))))))
+
 (ert-deftest git-proofread-test-session-navigation ()
   (git-proofread-test--with-session "1\n2\n3\n4\n5\n6\n" "1\nX\n3\n4\nY\n5\n"
     (let ((work (current-buffer))
