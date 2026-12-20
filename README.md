@@ -34,13 +34,13 @@ yet is compared with an empty buffer.
 
 These keys work in the left window:
 
-| Key | Command                       | Action                                           |
-|-----|-------------------------------|--------------------------------------------------|
-| `n` | `git-proofread-next-hunk`     | Move to the next change                          |
-| `p` | `git-proofread-previous-hunk` | Move to the start of this or the previous change |
-| `r` | `git-proofread-revert-hunk`   | Revert the change at point to the left version   |
-| `g` | `git-proofread-refresh`       | Compare again now                                |
-| `q` | `git-proofread-quit`          | End the comparison and restore the windows       |
+| Key | Command                       | Action                                              |
+|-----|-------------------------------|-----------------------------------------------------|
+| `n` | `git-proofread-next-hunk`     | Move to the next change                             |
+| `p` | `git-proofread-previous-hunk` | Move to the start of the current or previous change |
+| `r` | `git-proofread-revert-hunk`   | Revert the change at point to the committed version |
+| `g` | `git-proofread-refresh`       | Refresh the comparison                              |
+| `q` | `git-proofread-quit`          | End the comparison and restore the windows          |
 
 No keys are bound in the right window, so that none of your own
 bindings are hidden.  You can call the commands with `M-x`, or put the
