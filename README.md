@@ -7,12 +7,12 @@ the left and the file itself on the right.  The left side is read-only;
 the right side is your normal buffer, so you can fix what you find
 while you read.
 
-- Changed lines are highlighted on both sides, and the changed words
-  within them are highlighted more strongly.
-- Empty filler rows keep unchanged lines at the same height.
-- Scrolling and the cursor stay in step between the two windows.
-- The comparison is updated as you edit.
-- A change can be reverted to the committed version with one key.
+- Changed lines are highlighted on both sides, with the changed words
+  emphasized.
+- Filler lines keep unchanged lines aligned.
+- Scrolling and the cursor stay in sync between the two windows.
+- The comparison updates as you edit.
+- One key reverts a change to the committed version.
 
 It needs only Emacs 29.1 or later and Git, and is tested on GNU/Linux
 and Windows.
