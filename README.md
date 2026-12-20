@@ -43,8 +43,8 @@ These keys work in the left window:
 | `q` | `git-proofread-quit`          | End the comparison and restore the windows          |
 
 No keys are bound in the right window, so that none of your own
-bindings are hidden.  You can call the commands with `M-x`, or put the
-same keys under a prefix of your choice:
+bindings are shadowed.  You can call the commands with `M-x`, or put
+the same keys under a prefix of your choice:
 
 ```elisp
 (keymap-set git-proofread-mode-map "C-c p" git-proofread-command-map)
