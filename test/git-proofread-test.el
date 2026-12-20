@@ -309,6 +309,12 @@ POSITION is `window-start' or `window-point'."
     (should (equal (git-proofread-test--windows) (list (selected-window))))))
 
 (ert-deftest git-proofread-test-failures ()
+  (with-temp-buffer
+    (should-error (git-proofread) :type 'user-error)
+    (setq buffer-file-name "/ssh:example.com:/tmp/a.el")
+    (should (string-prefix-p
+             "Remote files"
+             (cadr (should-error (git-proofread) :type 'user-error)))))
   (git-proofread-test--with-repo
     (git-proofread-test--write "a.el" "a\n")
     (git-proofread-test--write "a.bin" "a\0b\n")
