@@ -303,7 +303,10 @@ POSITION is `window-start' or `window-point'."
 (defun git-proofread-test--should-not-start (path)
   "Check that comparing PATH fails and leaves nothing behind."
   (git-proofread-test--visiting path
-    (should-error (git-proofread) :type 'user-error)
+    (let* ((turned-on nil)
+           (git-proofread-mode-hook (list (lambda () (setq turned-on t)))))
+      (should-error (git-proofread) :type 'user-error)
+      (should-not turned-on))
     (should-not (git-proofread-test--base))
     (should-not git-proofread-mode)
     (should (equal (git-proofread-test--windows) (list (selected-window))))))

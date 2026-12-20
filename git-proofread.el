@@ -658,8 +658,8 @@ Turning it off in either buffer ends the comparison."
        (widen)
        ,@body)))
 
-(defun git-proofread--update (session)
-  "Compute the hunks of SESSION from its buffers and show them."
+(defun git-proofread--compute (session)
+  "Compute the hunks of SESSION from its buffers."
   (let ((work-buffer (git-proofread-session-work-buffer session)))
     (setf (git-proofread-session-hunks session)
           (git-proofread--diff-buffers
@@ -667,9 +667,17 @@ Turning it off in either buffer ends the comparison."
           (git-proofread-session-hunks-tick session)
           (buffer-chars-modified-tick work-buffer)
           ;; The line it keeps is of the old hunks.
-          (git-proofread-session-facing session) nil))
+          (git-proofread-session-facing session) nil)))
+
+(defun git-proofread--display (session)
+  "Highlight the hunks of SESSION and align its windows on them."
   (git-proofread--highlight session)
   (git-proofread--sync session t))
+
+(defun git-proofread--update (session)
+  "Compute the hunks of SESSION from its buffers and show them."
+  (git-proofread--compute session)
+  (git-proofread--display session))
 
 (defun git-proofread--update-if-stale (session)
   "Update the hunks of SESSION if its working buffer changed since."
@@ -750,6 +758,9 @@ hunks whose text has not changed are reused."
          (done nil))
     (unwind-protect
         (progn
+          ;; Content that cannot be compared fails here, before the
+          ;; windows and the buffers are touched.
+          (git-proofread--compute session)
           (git-proofread--show session)
           (dolist (buffer (list base-buffer work-buffer))
             (with-current-buffer buffer
@@ -771,7 +782,7 @@ hunks whose text has not changed are reused."
           (with-current-buffer base-buffer
             (use-local-map (make-composed-keymap git-proofread-command-map
                                                  (current-local-map))))
-          (git-proofread--update session)
+          (git-proofread--display session)
           (setq done t))
       (unless done
         (git-proofread--teardown session)
