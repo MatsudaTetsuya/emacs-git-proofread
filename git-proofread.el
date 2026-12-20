@@ -809,6 +809,7 @@ major mode."
             (remove-hook 'after-change-functions #'git-proofread--after-change t)
             (git-proofread--delete-overlays)
             (buffer-local-restore-state git-proofread--saved-settings)
+            (setq git-proofread--saved-settings nil)
             (git-proofread-mode -1)))))
     (when (buffer-live-p base-buffer)
       (if (eq base-buffer busy)
