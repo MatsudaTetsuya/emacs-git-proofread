@@ -19,7 +19,7 @@ and Windows.
 
 ## Installation
 
-Clone this repository and add it to your init file:
+Clone this repository and add the following to your init file:
 
 ```elisp
 (add-to-list 'load-path "/path/to/emacs-git-proofread")
