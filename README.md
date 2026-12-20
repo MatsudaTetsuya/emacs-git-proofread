@@ -19,12 +19,19 @@ and Windows.
 
 ## Installation
 
-Clone this repository and add the following to your init file:
+Install it from this repository with the package manager built into
+Emacs:
+
+    M-x package-vc-install RET https://github.com/MatsudaTetsuya/emacs-git-proofread RET
+
+On Emacs 30 or later, you can put this in your init file instead:
 
 ```elisp
-(add-to-list 'load-path "/path/to/emacs-git-proofread")
-(require 'git-proofread)
+(use-package git-proofread
+  :vc (:url "https://github.com/MatsudaTetsuya/emacs-git-proofread"))
 ```
+
+`M-x package-vc-upgrade` updates it later.
 
 ## Usage
 
