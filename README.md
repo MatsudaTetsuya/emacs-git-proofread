@@ -1,6 +1,6 @@
 # git-proofread
 
-Proofread your git changes in Emacs, side by side.
+Proofread your Git changes in Emacs, side by side.
 
 `M-x git-proofread` shows the committed version of the current file on
 the left and the file itself on the right.  The left side is read-only;
@@ -28,7 +28,7 @@ Clone this repository and add it to your init file:
 
 ## Usage
 
-Visit a file in a git repository and run `M-x git-proofread`.  The file
+Visit a file in a Git repository and run `M-x git-proofread`.  The file
 is compared with its version in `HEAD`; a file that is not committed
 yet is compared with an empty buffer.
 
@@ -64,7 +64,7 @@ example after a commit.  Killing either buffer also ends it.
 |-----------------------------------|---------|----------------------------------------------------------------------------------------------|
 | `git-proofread-update-delay`      | `1.0`   | Idle seconds after an edit before the comparison is updated; `nil` to update only with `g`   |
 | `git-proofread-refine-max-tokens` | `1000`  | Largest change, in words and symbols per side, whose changed words are highlighted           |
-| `git-proofread-git-executable`    | `"git"` | The git program to run                                                                       |
+| `git-proofread-git-executable`    | `"git"` | The Git program to run                                                                       |
 
 The faces `git-proofread-removed`, `git-proofread-added`,
 `git-proofread-refine-removed`, `git-proofread-refine-added` and
