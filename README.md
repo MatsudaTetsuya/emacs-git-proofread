@@ -73,11 +73,13 @@ four inherit from the faces of `diff-mode`.
 
 ## Limitations
 
-- The file is always compared with `HEAD`, so the repository needs at
-  least one commit.
+- Comparing with other revisions is not supported yet: the file is
+  always compared with `HEAD`, so the repository needs at least one
+  commit.
 - Remote (TRAMP) files and binary files are not supported.
-- During a comparison, the other windows of the frame are hidden and
-  long lines are truncated instead of wrapped.
+- A comparison uses the whole frame, and `q` restores the previous
+  window layout.  Meanwhile, long lines are truncated instead of
+  wrapped.
 - On Windows, a file whose path has characters outside the system code
   page cannot be compared.
 
