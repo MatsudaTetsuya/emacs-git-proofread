@@ -60,16 +60,16 @@ after a commit.  Killing either buffer ends the comparison.
 
 `M-x customize-group RET git-proofread RET` lists the options:
 
-| Option                            | Default | Meaning                                                                                      |
-|-----------------------------------|---------|----------------------------------------------------------------------------------------------|
-| `git-proofread-update-delay`      | `1.0`   | Idle seconds after an edit before the comparison is updated; `nil` to update only with `g`   |
-| `git-proofread-refine-max-tokens` | `1000`  | Largest change, in words and symbols per side, whose changed words are highlighted           |
-| `git-proofread-git-executable`    | `"git"` | The Git program to run                                                                       |
+| Option                            | Default | Description                                                                                         |
+|-----------------------------------|---------|-----------------------------------------------------------------------------------------------------|
+| `git-proofread-update-delay`      | `1.0`   | Idle delay in seconds before the comparison updates after an edit; `nil` disables automatic updates |
+| `git-proofread-refine-max-tokens` | `1000`  | Maximum tokens per side of a change for word-level highlighting; larger changes get none            |
+| `git-proofread-git-executable`    | `"git"` | The Git program to run                                                                              |
 
-The faces `git-proofread-removed`, `git-proofread-added`,
-`git-proofread-refine-removed`, `git-proofread-refine-added` and
-`git-proofread-filler` set the colors.  The first four inherit from
-the faces of `diff-mode`.
+To change the colors, customize the faces `git-proofread-removed`,
+`git-proofread-added`, `git-proofread-refine-removed`,
+`git-proofread-refine-added` and `git-proofread-filler`.  The first
+four inherit from the faces of `diff-mode`.
 
 ## Limitations
 
