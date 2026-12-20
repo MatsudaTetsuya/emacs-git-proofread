@@ -51,7 +51,7 @@
   "The git program used by git-proofread."
   :type 'string)
 
-(defcustom git-proofread-update-delay 1.0
+(defcustom git-proofread-update-delay 0.2
   "Seconds of idle time after an edit before the hunks are updated.
 If nil, they are updated only by `git-proofread-refresh'."
   :type '(choice (number :tag "Seconds")

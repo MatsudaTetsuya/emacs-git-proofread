@@ -69,7 +69,7 @@ after a commit.  Killing either buffer ends the comparison.
 
 | Option                            | Default | Description                                                                                         |
 |-----------------------------------|---------|-----------------------------------------------------------------------------------------------------|
-| `git-proofread-update-delay`      | `1.0`   | Idle delay in seconds before the comparison updates after an edit; `nil` disables automatic updates |
+| `git-proofread-update-delay`      | `0.2`   | Idle delay in seconds before the comparison updates after an edit; `nil` disables automatic updates |
 | `git-proofread-refine-max-tokens` | `1000`  | Maximum tokens per side of a change for word-level highlighting; larger changes get none            |
 | `git-proofread-git-executable`    | `"git"` | The Git program to run                                                                              |
 
