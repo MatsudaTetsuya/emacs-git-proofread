@@ -50,11 +50,11 @@ the same keys under a prefix of your choice:
 (keymap-set git-proofread-mode-map "C-c p" git-proofread-command-map)
 ```
 
-With this, `C-c p n` moves to the next change.  If `repeat-mode` is
-on, `n`, `p`, `r` and `g` can then be repeated without the prefix.
+With `repeat-mode` enabled, `n`, `p`, `r` and `g` can be repeated
+without the prefix (for example, `C-c p n n`).
 
-Running `M-x git-proofread` again starts the comparison over, for
-example after a commit.  Killing either buffer also ends it.
+Running `M-x git-proofread` again restarts the comparison, for example
+after a commit.  Killing either buffer ends the comparison.
 
 ## Customization
 
