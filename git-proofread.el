@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Matsuda Tetsuya
 
 ;; Author: Matsuda Tetsuya
-;; Version: 0.1.0
+;; Version: 0.1.1
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: vc, tools
 ;; URL: https://github.com/MatsudaTetsuya/emacs-git-proofread
