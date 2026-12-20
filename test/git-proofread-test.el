@@ -470,6 +470,23 @@ POSITION is `window-start' or `window-point'."
         (run-hooks 'post-command-hook)
         (should (equal (git-proofread-test--lines #'window-start) '(3 3)))))))
 
+(ert-deftest git-proofread-test-sync-end-without-newline ()
+  (git-proofread-test--with-session "1\n2\n3\n4\n5" "1\n2\n3\n4\n5\n6\n7\n8\n"
+    (pcase-let ((`(,base-window ,work-window) (git-proofread-test--windows)))
+      (set-window-start work-window (git-proofread-test--line-position 6))
+      (run-hooks 'post-command-hook)
+      (with-current-buffer (window-buffer base-window)
+        (should (= (window-start base-window)
+                   (git-proofread-test--line-position 5)))))))
+
+(ert-deftest git-proofread-test-sync-tall-filler ()
+  (git-proofread-test--with-session "1\n2\n" (concat "1\n" (make-string 100 ?\n) "2\n")
+    (set-window-start (selected-window) (git-proofread-test--line-position 10))
+    (run-hooks 'post-command-hook)
+    ;; A terminal cannot scroll part of the filler above line 2 off, and
+    ;; a window showing nothing else would be scrolled by redisplay.
+    (should (equal (git-proofread-test--lines #'window-start) '(1 10)))))
+
 ;;;; Commands
 
 (ert-deftest git-proofread-test-keys ()
