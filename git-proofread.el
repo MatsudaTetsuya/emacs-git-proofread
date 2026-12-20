@@ -6,6 +6,7 @@
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: vc, tools
+;; URL: https://github.com/MatsudaTetsuya/emacs-git-proofread
 
 ;; This program is free software; you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
@@ -966,6 +967,7 @@ window unless the other one is the one followed."
 
 ;;;; Commands
 
+;;;###autoload
 (defun git-proofread ()
   "Compare the current file with its HEAD version side by side.
 The HEAD version is shown read-only on the left and the file on the
